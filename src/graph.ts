@@ -124,6 +124,15 @@ const RULES: Rule[] = [
     relation: 'sends traffic to',
     reverse: true,
   },
+  { on: 'compute/virtualmachines', path: /availabilitySet\./, relation: 'is part of' },
+  { on: 'compute/availabilitysets', path: /virtualMachines\./, relation: 'is part of', reverse: true },
+  { on: 'compute/proximityplacementgroups', path: /(virtualMachines|virtualMachineScaleSets|availabilitySets)\./, relation: 'is part of', reverse: true },
+  { on: '*', path: /proximityPlacementGroup\./, relation: 'is part of' },
+  { on: '*', path: /diskEncryptionSet\./, relation: 'is encrypted with' },
+  { on: '*', path: /imageReference\./, relation: 'was created from' },
+  { on: 'compute/snapshots', path: /creationData\./, relation: 'was created from' },
+  { on: 'compute/images', path: /(sourceVirtualMachine|managedDisk|snapshot)\./, relation: 'was created from' },
+  { on: 'compute/galleries/images/versions', path: /source/i, relation: 'was created from' },
   { on: 'compute/virtualmachinescalesets', path: /subnet\./, relation: 'sits in' },
   { on: 'compute/virtualmachinescalesets', path: /networkSecurityGroup\./, relation: 'is filtered by' },
   { on: 'compute/disks', path: /^managedBy/, relation: 'uses', reverse: true },
@@ -139,6 +148,31 @@ const RULES: Rule[] = [
   { on: 'network/publicipaddresses', path: /ipConfiguration\./, relation: 'uses', reverse: true },
 
   { on: 'network/networksecuritygroups', path: /(networkInterfaces|subnets)\./, relation: 'is filtered by', reverse: true },
+
+  { on: 'network/virtualnetworks/subnets', path: /routeTable\./, relation: 'is routed by' },
+  { on: 'network/virtualnetworks/subnets', path: /natGateway\./, relation: 'sends outbound traffic through' },
+  { on: 'network/routetables', path: /^properties\.subnets\./, relation: 'is routed by', reverse: true },
+  { on: 'network/natgateways', path: /^properties\.subnets\./, relation: 'sends outbound traffic through', reverse: true },
+  { on: 'network/natgateways', path: /publicIp/i, relation: 'uses' },
+  { on: 'network/publicipaddresses', path: /natGateway\./, relation: 'uses', reverse: true },
+  { on: 'network/publicipaddresses', path: /publicIPPrefix\./i, relation: 'is part of' },
+  { on: 'network/publicipprefixes', path: /publicIPAddresses\./i, relation: 'is part of', reverse: true },
+
+  { on: 'network/privatednszones/virtualnetworklinks', path: /virtualNetwork\./, relation: 'resolves names for' },
+  { on: 'network/dnsresolvers', path: /virtualNetwork\./, relation: 'resolves names for' },
+  { on: 'network/connections', path: /^properties\./, relation: 'connects' },
+  { on: 'network/virtualhubs', path: /virtualWan\./i, relation: 'is part of' },
+  { on: 'network/virtualwans', path: /virtualHubs\./, relation: 'is part of', reverse: true },
+  { on: 'network/azurefirewalls', path: /firewallPolicy\./, relation: 'is governed by' },
+  { on: 'network/firewallpolicies', path: /^properties\.firewalls\./, relation: 'is governed by', reverse: true },
+  { on: 'network/applicationgateways', path: /firewallPolicy\./, relation: 'is protected by' },
+  {
+    on: 'network/applicationgatewaywebapplicationfirewallpolicies',
+    path: /(applicationGateways|httpListeners|pathBasedRules)\./,
+    relation: 'is protected by',
+    reverse: true,
+  },
+  { on: '*', path: /publicIPAddress\./i, relation: 'uses' },
 
   { on: 'network/virtualnetworks', path: /remoteVirtualNetwork\./, relation: 'is peered with' },
   { on: 'network/virtualnetworks/subnets', path: /networkSecurityGroup\./, relation: 'is filtered by' },
@@ -165,6 +199,25 @@ const RULES: Rule[] = [
 
   { on: 'web/sites', path: /serverFarmId/i, relation: 'runs on' },
   { on: 'web/sites', path: /subnetId/i, relation: 'sends outbound traffic through' },
+  { on: 'web/sites/slots', path: /serverFarmId/i, relation: 'runs on' },
+  { on: 'web/sites/slots', path: /subnetId/i, relation: 'sends outbound traffic through' },
+  { on: '*', path: /(hostingEnvironmentProfile\.|managedEnvironmentId$|environmentId$)/i, relation: 'runs on' },
+  { on: 'sql/servers/databases', path: /elasticPoolId$/i, relation: 'runs on' },
+  { on: 'logic/workflows', path: /connections\./i, relation: 'uses' },
+  { on: 'machinelearningservices/workspaces', path: /^properties\.(storageAccount|keyVault|applicationInsights|containerRegistry)$/i, relation: 'uses' },
+  { on: 'eventgrid/systemtopics', path: /source$/i, relation: 'listens to' },
+
+  { on: '*', path: /(workspaceResourceId|workspaceId|dataCollectionEndpointId)$/i, relation: 'sends logs to' },
+  { on: '*', path: /(actionGroups?(Id|s)?|actions\.actionGroupId|groupIds)$/i, relation: 'notifies' },
+  { on: 'insights/actiongroups', path: /^properties\./, relation: 'triggers' },
+  { on: 'insights/autoscalesettings', path: /(targetResourceUri|metricResourceUri)$/i, relation: 'scales' },
+  { on: 'insights/metricalerts', path: /scopes$/, relation: 'watches' },
+  { on: 'insights/activitylogalerts', path: /scopes$/, relation: 'watches' },
+  { on: 'insights/scheduledqueryrules', path: /scopes$/, relation: 'watches' },
+  { on: 'alertsmanagement/smartdetectoralertrules', path: /scope$/, relation: 'watches' },
+
+  // Gateways, firewalls, Bastion, databases and others all name their subnet in one of these ways.
+  { on: '*', path: /(^|\.)([a-z]*subnet\.id|[a-z]*subnet(Arm)?(Resource)?Id)$/i, relation: 'sits in' },
 ];
 
 /**

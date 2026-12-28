@@ -1,17 +1,23 @@
 import { ArrowsInSimpleIcon, ArrowsOutSimpleIcon, CornersOutIcon } from '@phosphor-icons/react';
 import cytoscape, { type Core, type ElementDefinition, type EventObject, type StylesheetJson } from 'cytoscape';
 import { useEffect, useMemo, useRef, useState } from 'react';
+import { Actions, type ResourceActions } from './Actions';
 import { allFolders, fileResources, pathsTo } from './folders';
 import type { Graph, Related } from './graph';
 import { nodeIcon, typeIcon } from './icons';
+import type { Isolated } from './isolate';
 import { buildView, cardTitle, FONT, headingHeight, ICON, PAD, titleStart, type Card, type View, type ViewLink } from './view';
 
 interface Props {
   graph: Graph;
+  /** Draws only this part of the graph. */
+  isolated?: Isolated | null;
   /** Paths of the folders left out of the graph. */
   hidden: ReadonlySet<string>;
   selected: string | null;
   related: Related | null;
+  /** Offered next to the selected resource when it is clicked. */
+  actions?: ResourceActions | null;
   onSelect: (key: string | null) => void;
   /** Shows the graph as an illustration: no panning, zooming, folding, buttons or legend. */
   preview?: boolean;
@@ -22,7 +28,6 @@ const MAX_OPEN_RESOURCES = 60;
 const TINTS = 5;
 /** Phones start with more folders closed, because open ones would be too small to read. */
 const narrow = window.matchMedia('(max-width: 860px)');
-const darkMode = window.matchMedia('(prefers-color-scheme: dark)');
 export const reducedMotion = window.matchMedia('(prefers-reduced-motion: reduce)');
 
 const MONO = '"Geist Mono Variable", ui-monospace, monospace';
@@ -36,7 +41,8 @@ function stylesheet(): StylesheetJson {
     {
       selector: '.card',
       style: {
-        shape: 'rectangle',
+        shape: 'round-rectangle',
+        'corner-radius': 9,
         width: 'data(w)',
         height: 'data(h)',
         'border-width': 1,
@@ -45,9 +51,9 @@ function stylesheet(): StylesheetJson {
         'z-index': 0,
       },
     },
-    { selector: '.region', style: { 'background-color': color('card-plain') } },
+    { selector: '.region', style: { 'corner-radius': 18, 'background-color': color('card-plain') } },
     ...Array.from({ length: TINTS }, (_, i) => ({ selector: `.region[tint = ${i}]`, style: { 'background-color': color(`card-${i + 1}`) } })),
-    { selector: '.group', style: { 'background-opacity': 0.5 } },
+    { selector: '.group', style: { 'corner-radius': 13, 'background-opacity': 0.5 } },
     // Subnets are tinted to stand out from the white network around them and the white machines inside.
     { selector: '.card.subnet', style: { 'background-color': color('card-plain') } },
     { selector: '.closed', style: { 'border-color': color('card-muted'), 'z-index': 4 } },
@@ -84,7 +90,8 @@ function stylesheet(): StylesheetJson {
     {
       selector: '.resource',
       style: {
-        shape: 'rectangle',
+        shape: 'round-rectangle',
+        'corner-radius': 11,
         width: ICON + 8,
         height: ICON + 8,
         'background-opacity': 0,
@@ -233,23 +240,40 @@ function allInView(cy: Core): boolean {
   return box.x1 >= x1 && box.y1 >= y1 && box.x2 <= x2 && box.y2 <= y2;
 }
 
-export function GraphCanvas({ graph, hidden, selected, related, onSelect, preview = false }: Props) {
+export function GraphCanvas({ graph, isolated = null, hidden, selected, related, actions: offered = null, onSelect, preview = false }: Props) {
   const container = useRef<HTMLDivElement>(null);
   const instance = useRef<Core | null>(null);
-  const { folders, unitOf } = fileResources(graph);
+  const menu = useRef<HTMLDivElement>(null);
+  const filing = fileResources(graph);
+  const { unitOf } = filing;
+  const folders = isolated?.folders ?? filing.folders;
   const paths = useMemo(() => allFolders(folders).map(({ path }) => path), [folders]);
 
   /** Folders opened or closed by hand, by path. */
-  const [folded, setFolded] = useState<ReadonlyMap<string, boolean>>(new Map());
+  const [foldedInAll, setFoldedInAll] = useState<ReadonlyMap<string, boolean>>(new Map());
+  // Kept apart, so that leaving the isolated view brings the full graph back as it was.
+  const [foldedInPart, setFoldedInPart] = useState<ReadonlyMap<string, boolean>>(new Map());
+  const [folded, setFolded] = isolated ? [foldedInPart, setFoldedInPart] : [foldedInAll, setFoldedInAll];
+  const start = isolated?.centers[0];
+  const [lastStart, setLastStart] = useState(start);
+  if (start !== lastStart) {
+    setLastStart(start);
+    setFoldedInPart(new Map());
+  }
   // Levels are subscription, region, group, then type or virtual network, then subnet and machine.
   const [phone] = useState(!preview && narrow.matches);
-  const openLevels = phone ? 2 : graph.nodes.size <= MAX_OPEN_RESOURCES ? Infinity : 3;
+  const small = (isolated?.keys ?? graph.nodes).size <= MAX_OPEN_RESOURCES;
+  const openLevels = phone && !(isolated && small) ? 2 : small ? Infinity : 3;
   const isOpen = (path: string) => folded.get(path) ?? openAtFirst(path.split('|'), openLevels);
+
+  /** The resource whose actions are open. */
+  const [menuFor, setMenuFor] = useState<string | null>(null);
 
   // Selecting a resource, for example from the sidebar, opens the folders around it.
   const [lastSelected, setLastSelected] = useState(selected);
   if (selected !== lastSelected) {
     setLastSelected(selected);
+    if (menuFor !== selected) setMenuFor(null);
     const unit = selected ? unitOf.get(selected) : undefined;
     if (unit) {
       const around = pathsTo(unit).filter((path) => !path.endsWith(`|${selected}`) && !isOpen(path));
@@ -261,11 +285,15 @@ export function GraphCanvas({ graph, hidden, selected, related, onSelect, previe
   const regionFont = useRef(FONT.region);
   /** The heading just clicked, which should stay under the pointer. */
   const anchor = useRef<string | null>(null);
-  const actions = useRef({ onSelect, fold: (_path: string) => {} });
+  const actions = useRef({ tap: (_key: string | null) => {}, fold: (_path: string) => {} });
   useEffect(() => {
     actions.current = {
-      onSelect,
+      tap(key) {
+        setMenuFor(key);
+        onSelect(key);
+      },
       fold(path) {
+        setMenuFor(null);
         anchor.current = path;
         setFolded(new Map(folded).set(path, !isOpen(path)));
       },
@@ -290,14 +318,13 @@ export function GraphCanvas({ graph, hidden, selected, related, onSelect, previe
     cy.on('tap', (event) => {
       const tapped = tapTarget(event, regionFont.current);
       if (tapped && 'fold' in tapped && !preview) actions.current.fold(tapped.fold);
-      else actions.current.onSelect(tapped && 'select' in tapped ? tapped.select : null);
+      else actions.current.tap(tapped && 'select' in tapped ? tapped.select : null);
     });
     cy.on('mousemove', (event) => {
       const target = tapTarget(event, regionFont.current);
       element.style.cursor = target && ('select' in target || !preview) ? 'pointer' : '';
     });
     const restyle = () => cy.style(stylesheet());
-    darkMode.addEventListener('change', restyle);
     // Canvas text does not update by itself when a web font arrives.
     void document.fonts.load(`11px ${MONO}`).then(() => {
       if (!cy.destroyed()) restyle();
@@ -308,7 +335,6 @@ export function GraphCanvas({ graph, hidden, selected, related, onSelect, previe
     });
     resize.observe(element);
     return () => {
-      darkMode.removeEventListener('change', restyle);
       resize.disconnect();
       cy.destroy();
       instance.current = null;
@@ -317,13 +343,15 @@ export function GraphCanvas({ graph, hidden, selected, related, onSelect, previe
 
   useEffect(() => {
     const cy = instance.current!;
+    // The bar above an isolated view changes the height.
+    cy.resize();
     // Zoomed in, the clicked heading stays put. With everything in view, everything stays in view.
     const kept = allInView(cy) ? null : anchor.current;
     anchor.current = null;
     const before = kept ? cy.getElementById(titleId(kept)).renderedPosition() : undefined;
 
     const aspect = cy.width() / Math.max(cy.height(), 1);
-    const build = (font: number) => buildView(graph, folders, { hidden, isOpen, aspect, regionFont: font });
+    const build = (font: number) => buildView(graph, folders, { all: filing.folders, hidden, isOpen, aspect, regionFont: font });
     let view = build(FONT.region);
     // A big graph is drawn small, so its region names have to be bigger to stay readable.
     const zoom = Math.min(cy.width() / view.width, cy.height() / view.height);
@@ -346,7 +374,7 @@ export function GraphCanvas({ graph, hidden, selected, related, onSelect, previe
     if (!shown) return;
     cy.batch(() => {
       cy.elements().removeClass('faded selected dependency dependent access');
-      if (!selected || !related) return;
+      if (!selected || !related || !shown.shownAs.has(selected)) return;
       const within = (keys: Set<string>, key: string) => key === selected || keys.has(key);
       const access = [...related.hasAccessTo, ...related.accessibleBy];
       const reached = access.flatMap(({ other, via }) => (via ? [other, via.key] : [other]));
@@ -384,6 +412,35 @@ export function GraphCanvas({ graph, hidden, selected, related, onSelect, previe
     if (x < x1 || x > x2 || y < y1 || y > y2) cy.animate({ center: { eles: node }, duration: reducedMotion.matches ? 0 : 250 });
   }, [shown, selected, related, preview]);
 
+  const menuOpen = !preview && offered !== null && menuFor !== null && menuFor === selected;
+  useEffect(() => {
+    const cy = instance.current!;
+    const element = menu.current;
+    if (!menuOpen || !shown || !element) return;
+    const card = shown.cards.find(({ node }) => node?.key === menuFor);
+    const node = cy.getElementById(card ? titleId(card.path) : menuFor!);
+    // Below a heading, as its text runs to the right. Beside an icon, as its name is below.
+    const place = () => {
+      element.hidden = node.empty();
+      if (element.hidden) return;
+      const { x, y } = node.renderedPosition();
+      const half = (node.height() / 2) * cy.zoom() + 8;
+      const [w, h] = [element.offsetWidth, element.offsetHeight];
+      const beside = x + half + w + 8 > cy.width() ? x - half - w : x + half;
+      const within = (at: number, size: number, room: number) => Math.max(8, Math.min(at, room - size - 8));
+      element.style.left = `${within(card ? x - half : beside, w, cy.width())}px`;
+      element.style.top = `${within(card ? y + half : y - h / 2, h, cy.height())}px`;
+    };
+    place();
+    cy.on('viewport resize', place);
+    const close = (event: KeyboardEvent) => event.key === 'Escape' && setMenuFor(null);
+    window.addEventListener('keydown', close);
+    return () => {
+      cy.off('viewport resize', place);
+      window.removeEventListener('keydown', close);
+    };
+  }, [menuOpen, menuFor, shown, offered]);
+
   const label = preview ? 'Sample dependency graph' : 'Resource dependency graph. Use the Resources list to explore it by keyboard.';
   const canvas = <div ref={container} className="graph" role="img" aria-label={label} />;
   if (preview) return <div className="canvas">{canvas}</div>;
@@ -395,6 +452,11 @@ export function GraphCanvas({ graph, hidden, selected, related, onSelect, previe
   return (
     <div className="canvas">
       {canvas}
+      {menuOpen && (
+        <div ref={menu} className="menu" role="group" aria-label={`Actions for ${graph.nodes.get(menuFor!)?.name}`} onClick={() => setMenuFor(null)}>
+          <Actions {...offered} />
+        </div>
+      )}
       <div className="controls">
         <button type="button" onClick={expandAll}>
           <ArrowsOutSimpleIcon size={16} /> Expand all

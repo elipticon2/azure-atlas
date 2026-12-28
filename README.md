@@ -9,7 +9,8 @@ npm install
 npm run dev
 ```
 
-Open http://127.0.0.1:5173. Try the sample data, or connect with a token from:
+Open http://127.0.0.1:5173. Other devices on your network can open `https://<this computer's address>:5174`, which
+`npm run dev` prints. The certificate is made on this computer (`lan.ts`), so each browser warns once. Try the sample data, or connect with a token from:
 
 ```bash
 az account get-access-token --resource https://management.azure.com
@@ -24,9 +25,9 @@ Worker to `management.azure.com`, and never stored or logged.
 - `worker/` is a stateless Hono API. It builds the Azure Resource Graph queries and forwards them.
 - `src/graph.ts` turns resources into a graph. `RULES` decides what each link means and which way it points.
 - `src/folders.ts` files resources by subscription, region, and network or non-network. Inside Network resources it
-  nests virtual network > subnet > virtual machine > disks and network interfaces. Everything else is filed by type.
-- `shared/resourceTypes.ts` lists the supported types, their folder and their order. Adding one there makes
-  Atlas load it. Give it an icon in `src/icons.ts`.
+  nests virtual network > subnet > virtual machine > disks and network interfaces, and private endpoints likewise. Everything else is filed by type.
+- `shared/resourceTypes.ts` gives types a name, folder, order and icon. Every other type is loaded too, and shown
+  under its ARM type with a generic icon. Only machine extensions are left out (`SKIPPED_TYPES`).
 
 An arrow points from a resource to what it depends on. Solid links are stated by Azure. Dashed links are
 inferred, and can be switched off:
@@ -43,6 +44,14 @@ ignored: they say who may connect, not who does. See `ALLOW_LIST` in `src/graph.
 
 The graph draws one card per region. Click a heading to open or close it. On a network, subnet or machine, the arrow
 opens and closes, and the name selects. A line is left out when one resource is drawn inside the other.
+
+Clicking a resource selects it and opens its actions, which are also in the details panel:
+
+- **Isolate** shows only that resource and what is connected to it within 2 levels, whichever way the links point.
+- **Expand**, on another resource in the isolated view, adds what is within 2 levels of that one.
+
+Networks and other resources that hold the connected ones stay as boxes around them. `src/isolate.ts` does the selection.
+
 A closed folder carries the links of everything inside. `src/view.ts` works out what is drawn and where. Resources with no region, such as Traffic Manager, are under Global.
 Resources Azure did not return, such as a peered network in another subscription, are under Region unknown.
 

@@ -1,4 +1,4 @@
-import { CheckIcon, CopyIcon } from '@phosphor-icons/react';
+import { ArrowUpRightIcon, CheckIcon, CopyIcon } from '@phosphor-icons/react';
 import { useEffect, useState, useSyncExternalStore } from 'react';
 import { SamplePreview } from './SamplePreview';
 
@@ -30,8 +30,14 @@ export function ConnectForm({ error, progress, onSubmit, onCancel, onSample }: P
   return (
     <main className="connect">
       <div className="connect-panel">
-        <p className="brand">Azure Atlas</p>
-        <h1>See what your Azure resources depend on</h1>
+        <p className="brand">
+          Azure <span>Atlas</span>
+        </p>
+        <h1>
+          <span>See what your </span>
+          <span>Azure resources </span>
+          <span>depend on.</span>
+        </h1>
         <p className="lede">Choose a subscription or resource group. Atlas draws the links between the resources it finds.</p>
         <form
           onSubmit={(event) => {
@@ -100,6 +106,9 @@ export function ConnectForm({ error, progress, onSubmit, onCancel, onSample }: P
           <div className="actions">
             <button type="submit" className="primary" disabled={loading}>
               {loading ? 'Loading' : 'Build graph'}
+              <span className="orb">
+                <ArrowUpRightIcon size={18} />
+              </span>
             </button>
             {loading ? (
               <button type="button" onClick={onCancel}>

@@ -1,13 +1,15 @@
-import { ArrowsClockwiseIcon, SignOutIcon, XIcon } from '@phosphor-icons/react';
+import { ArrowsClockwiseIcon, SignOutIcon, StackIcon, XIcon } from '@phosphor-icons/react';
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { RESOURCE_TYPES } from '../shared/resourceTypes';
+import { SKIPPED_TYPES } from '../shared/resourceTypes';
 import { parseScope, type Scope } from '../shared/scope';
+import type { ResourceActions } from './Actions';
 import { cleanToken, loadScope, tokenProblem, type LoadResult } from './azure';
 import { ConnectForm } from './ConnectForm';
 import { Details } from './Details';
 import { fileResources, pathsTo } from './folders';
 import { buildGraph, relate } from './graph';
 import { GraphCanvas } from './GraphCanvas';
+import { connected, isolate, LEVELS } from './isolate';
 import { SAMPLE_HINTS, SAMPLE_RESOURCES } from './sample';
 import { Sidebar } from './Sidebar';
 
@@ -31,6 +33,8 @@ export function App() {
   const [error, setError] = useState<string | null>(null);
   const [selected, setSelected] = useState<string | null>(null);
   const [hidden, setHidden] = useState<ReadonlySet<string>>(new Set());
+  /** The isolated resource and those expanded since. Empty when the whole graph is shown. */
+  const [centers, setCenters] = useState<string[]>([]);
   const [showInferred, setShowInferred] = useState(true);
   const [showAccess, setShowAccess] = useState(true);
   const request = useRef<AbortController | null>(null);
@@ -53,6 +57,11 @@ export function App() {
     () => (graph && selected && graph.nodes.has(selected) ? relate(graph, selected) : null),
     [graph, selected],
   );
+  const isolated = useMemo(() => {
+    // A refresh, or switching off a kind of link, can remove a resource.
+    const present = graph ? centers.filter((key) => graph.nodes.has(key)) : [];
+    return graph && present.length > 0 ? isolate(graph, fileResources(graph).folders, present) : null;
+  }, [graph, centers]);
 
   async function load(scope: Scope, token: string, readSettings: boolean) {
     request.current?.abort();
@@ -88,6 +97,7 @@ export function App() {
     setError(null);
     setSelected(null);
     setHidden(new Set());
+    setCenters([]);
     setShowInferred(true);
     setShowAccess(true);
   }
@@ -118,13 +128,32 @@ export function App() {
   }
 
   const { source } = loaded;
-  const skipped = loaded.typeCounts?.filter(({ type }) => !(type.toLowerCase() in RESOURCE_TYPES)) ?? [];
+  const skipped = loaded.typeCounts?.filter(({ type }) => SKIPPED_TYPES.includes(type.toLowerCase())) ?? [];
   const selectedNode = selected ? graph.nodes.get(selected) : undefined;
+
+  const { unitOf } = fileResources(graph);
+  const isShown = (key: string) => !hidden.has(unitOf.get(key)!);
+  const nameOf = (key: string) => graph.nodes.get(key)!.name;
+  const inView = !isolated || !selected || isolated.keys.has(selected);
+
+  function actionsFor(key: string): ResourceActions {
+    const only = isolated?.centers.length === 1 && isolated.centers[0] === key;
+    const growing = isolated?.keys.has(key) && !isolated.centers.includes(key) ? isolated : null;
+    return {
+      onIsolate: only ? undefined : () => setCenters([key]),
+      onExpand: growing ? () => setCenters([...growing.centers, key]) : undefined,
+      more: growing ? [...connected(graph!, [key])].filter((other) => !growing.keys.has(other) && isShown(other)).length : 0,
+      onShowAll: isolated ? () => setCenters([]) : undefined,
+    };
+  }
+  const actions = selectedNode ? actionsFor(selectedNode.key) : null;
 
   return (
     <div className="workspace">
       <header className="topbar">
-        <strong className="brand">Azure Atlas</strong>
+        <strong className="brand">
+          Azure <span>Atlas</span>
+        </strong>
         <span className="scope" title={source?.scope.subscriptionId}>
           {source ? (source.scope.resourceGroup ?? `Subscription ${source.scope.subscriptionId}`) : 'Sample data'}
         </span>
@@ -155,6 +184,20 @@ export function App() {
           {warning}
         </p>
       ))}
+      {isolated && (
+        <div className="isolated" role="status">
+          <p>
+            <strong>{nameOf(isolated.centers[0]!)}</strong> and what is connected within {LEVELS} levels.
+            {isolated.centers.length > 1 && ` Expanded: ${isolated.centers.slice(1).map(nameOf).join(', ')}.`}
+          </p>
+          <span className="total">
+            {[...isolated.keys].filter(isShown).length} of {graph.nodes.size}
+          </span>
+          <button type="button" onClick={() => setCenters([])}>
+            <StackIcon size={16} /> Show all
+          </button>
+        </div>
+      )}
       <main className={selectedNode ? 'panes with-details' : 'panes'}>
         <Sidebar
           graph={graph}
@@ -172,12 +215,20 @@ export function App() {
           countsFailed={source !== null && loaded.typeCounts === null}
         />
         {graph.nodes.size === 0 ? (
-          <p className="empty">Azure returned no supported resources for this scope.</p>
+          <p className="empty">Azure returned no resources for this scope.</p>
         ) : (
-          <GraphCanvas graph={graph} hidden={hidden} selected={selected} related={related} onSelect={select} />
+          <GraphCanvas
+            graph={graph}
+            isolated={isolated}
+            hidden={hidden}
+            selected={selected}
+            related={related}
+            actions={actions}
+            onSelect={select}
+          />
         )}
-        {selectedNode && related && (
-          <Details graph={graph} node={selectedNode} related={related} onSelect={select} />
+        {selectedNode && related && actions && (
+          <Details graph={graph} node={selectedNode} related={related} actions={actions} inView={inView} onSelect={select} />
         )}
       </main>
     </div>

@@ -56,7 +56,7 @@ export function FolderTree({ folders, hidden, onHidden, selected, selectedPath, 
                 {node ? (
                   <>
                     <button type="button" className="toggle" aria-expanded={open} aria-label={`Contents of ${folder.label}`} disabled={folder.count === 0} onClick={toggle}>
-                      <CaretRightIcon size={12} className="caret" />
+                      <CaretRightIcon size={12} weight="bold" className="caret" />
                     </button>
                     <button type="button" title={folder.label} aria-current={node.key === selected} onClick={() => onSelect(node.key)}>
                       {content}
@@ -64,7 +64,7 @@ export function FolderTree({ folders, hidden, onHidden, selected, selectedPath, 
                   </>
                 ) : (
                   <button type="button" aria-expanded={open} title={folder.label} onClick={toggle}>
-                    <CaretRightIcon size={12} className="caret" />
+                    <CaretRightIcon size={12} weight="bold" className="caret" />
                     {content}
                   </button>
                 )}

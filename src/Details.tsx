@@ -1,5 +1,6 @@
 import { XIcon } from '@phosphor-icons/react';
-import { RESOURCE_TYPES } from '../shared/resourceTypes';
+import { typeLabel } from '../shared/resourceTypes';
+import { Actions, type ResourceActions } from './Actions';
 import type { Access, Graph, GraphNode, Related } from './graph';
 import { nodeIcon } from './icons';
 import { Tally } from './Tally';
@@ -11,7 +12,7 @@ interface Props {
   onSelect: (key: string | null) => void;
 }
 
-export function Details({ graph, node, related, onSelect }: Props) {
+export function Details({ graph, node, related, actions, inView, onSelect }: Props & { actions: ResourceActions; inView: boolean }) {
   return (
     <aside className="details" aria-label="Resource details">
       <button type="button" className="close" aria-label="Close details" onClick={() => onSelect(null)}>
@@ -19,7 +20,7 @@ export function Details({ graph, node, related, onSelect }: Props) {
       </button>
       <img src={nodeIcon(node)} alt="" width={36} height={36} />
       <h2>{node.name}</h2>
-      <p className="type">{RESOURCE_TYPES[node.type]?.label ?? node.type}</p>
+      <p className="type">{typeLabel(node.type)}</p>
       {!node.inScope && (
         <p className="note">
           {node.id
@@ -27,6 +28,10 @@ export function Details({ graph, node, related, onSelect }: Props) {
             : 'Found by name in an app setting. It is not in the loaded scope.'}
         </p>
       )}
+      {!inView && <p className="note">Not in the isolated view.</p>}
+      <div className="resource-actions">
+        <Actions {...actions} />
+      </div>
       <Tally related={related} />
       <dl className="facts">
         {node.resourceGroup && (

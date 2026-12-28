@@ -1,5 +1,5 @@
 import { useMemo, useState } from 'react';
-import { RESOURCE_TYPES } from '../shared/resourceTypes';
+import { typeLabel } from '../shared/resourceTypes';
 import { fileResources, regionLabel, regionOf } from './folders';
 import { FolderTree } from './FolderTree';
 import type { Graph } from './graph';
@@ -65,7 +65,7 @@ export function Sidebar({
                 <img src={nodeIcon(node)} alt="" width={18} height={18} />
                 {node.name}
                 <small>
-                  {RESOURCE_TYPES[node.type]?.label ?? node.type}, {regionLabel(regionOf(node))}
+                  {typeLabel(node.type)}, {regionLabel(regionOf(node))}
                 </small>
               </button>
             </li>
@@ -104,7 +104,7 @@ export function Sidebar({
       {skipped.length > 0 && (
         <details>
           <summary>{skippedTotal} resources not shown</summary>
-          <p className="note">Atlas does not support these types yet.</p>
+          <p className="note">Left out to keep the graph readable.</p>
           <ul className="skipped">
             {skipped.map(({ type, total }) => (
               <li key={type}>

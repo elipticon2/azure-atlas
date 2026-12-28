@@ -177,3 +177,32 @@ describe('access', () => {
     expect(relate(twice, key('id-shop')).hasAccessTo.map(({ role }) => role)).toEqual(['Reader', 'Key Vault Reader']);
   });
 });
+
+describe('other resource types', () => {
+  const id = (path: string) => `/subscriptions/s/resourceGroups/g/providers/${path}`;
+  const make = (path: string, properties: Record<string, unknown> = {}) => {
+    const [namespace, ...parts] = path.split('/');
+    return { id: id(path), name: parts.at(-1)!, type: `${namespace}/${parts.filter((_, i) => i % 2 === 0).join('/')}`, properties };
+  };
+  const links = (...resources: ReturnType<typeof make>[]) => {
+    const { nodes, edges } = buildGraph(resources);
+    return edges.map(({ source, target, relation }) => `${nodes.get(source)!.name} ${relation} ${nodes.get(target)!.name}`);
+  };
+  const SUBNET = 'Microsoft.Network/virtualNetworks/v/subnets/sn';
+
+  it.each([
+    ['route table', [make('Microsoft.Network/routeTables/rt', { subnets: [{ id: id(SUBNET) }] })], 'sn is routed by rt'],
+    ['NAT gateway', [make('Microsoft.Network/natGateways/nat', { subnets: [{ id: id(SUBNET) }] })], 'sn sends outbound traffic through nat'],
+    ['Bastion', [make('Microsoft.Network/bastionHosts/b', { ipConfigurations: [{ properties: { subnet: { id: id(SUBNET) } } }] })], 'b sits in sn'],
+    ['PostgreSQL', [make('Microsoft.DBforPostgreSQL/flexibleServers/pg', { network: { delegatedSubnetResourceId: id(SUBNET) } })], 'pg sits in sn'],
+    ['DNS link', [make('Microsoft.Network/privateDnsZones/z/virtualNetworkLinks/l', { virtualNetwork: { id: id('Microsoft.Network/virtualNetworks/v') } })], 'l resolves names for v'],
+    ['runbook', [make('Microsoft.Automation/automationAccounts/aa'), make('Microsoft.Automation/automationAccounts/aa/runbooks/rb')], 'rb is part of aa'],
+    ['App Insights', [make('Microsoft.Insights/components/ai', { WorkspaceResourceId: id('Microsoft.OperationalInsights/workspaces/law') })], 'ai sends logs to law'],
+    ['metric alert', [make('Microsoft.Insights/metricAlerts/m', { scopes: [id('Microsoft.KeyVault/vaults/kv')] })], 'm watches kv'],
+    ['alert action', [make('Microsoft.Insights/metricAlerts/m', { actions: [{ actionGroupId: id('Microsoft.Insights/actionGroups/ag') }] })], 'm notifies ag'],
+    ['container app', [make('Microsoft.App/containerApps/ca', { managedEnvironmentId: id('Microsoft.App/managedEnvironments/env') })], 'ca runs on env'],
+    ['unlisted type', [make('Microsoft.Foo/bars/x', { vaultId: id('Microsoft.KeyVault/vaults/kv') })], 'x references kv'],
+  ])('links a %s', (_name, resources, expected) => {
+    expect(links(...resources)).toContain(expected);
+  });
+});

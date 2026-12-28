@@ -14,5 +14,5 @@
     "allowImportingTsExtensions": true,
     "types": ["vite/client"]
   },
-  "include": ["src", "shared", "worker", "tests", "vite.config.ts", "cloudflare.config.ts", "vitest.config.ts"]
+  "include": ["src", "shared", "worker", "tests", "vite.config.ts", "lan.ts", "cloudflare.config.ts", "vitest.config.ts"]
 }

@@ -1,4 +1,4 @@
-import { GROUP_LABELS, RESOURCE_TYPES, type FolderGroup } from '../shared/resourceTypes';
+import { GROUP_LABELS, groupOf, RESOURCE_TYPES, typeLabel, type FolderGroup } from '../shared/resourceTypes';
 import { parseArmId, type Graph, type GraphNode } from './graph';
 
 const UNKNOWN = 'unknown';
@@ -6,11 +6,14 @@ const VNET = 'microsoft.network/virtualnetworks';
 const SUBNET = 'microsoft.network/virtualnetworks/subnets';
 const VM = 'microsoft.compute/virtualmachines';
 const NIC = 'microsoft.network/networkinterfaces';
+const ENDPOINT = 'microsoft.network/privateendpoints';
 const DISK = 'microsoft.compute/disks';
 
 /**
  * Subscription, region, group, then either a type or a resource that holds others:
  * Network resources > virtual network > subnet > virtual machine > its disks and network interfaces.
+ * A private endpoint holds its network interface in the same way.
+ * Resources that are part of another, like a runbook or a SQL database, are inside it.
  */
 export interface Folder {
   path: string;
@@ -48,8 +51,6 @@ export const pathsTo = (path: string) => path.split('|').map((_, i, parts) => pa
 export const allFolders = (folders: Folder[]): Folder[] => folders.flatMap((folder) => [folder, ...allFolders(folder.folders)]);
 
 const subscriptionOf = (node: GraphNode) => /^\/subscriptions\/([^/]+)/.exec(node.key)?.[1] ?? UNKNOWN;
-const groupOf = (type: string): FolderGroup => RESOURCE_TYPES[type]?.group ?? 'other';
-const isFolder = ({ type }: GraphNode) => type === VNET || type === SUBNET || type === VM;
 
 /** Real regions first in name order, then Global, then unknown. */
 function byName(a: string, b: string): number {
@@ -58,7 +59,10 @@ function byName(a: string, b: string): number {
 }
 
 const byPosition = (order: string[]) => (a: string, b: string) => order.indexOf(a) - order.indexOf(b);
-const byType = byPosition(Object.keys(RESOURCE_TYPES));
+const typeOrder = Object.keys(RESOURCE_TYPES);
+const position = (type: string) => (type in RESOURCE_TYPES ? typeOrder.indexOf(type) : typeOrder.length);
+/** Types without a name of their own come last. */
+const byType = (a: string, b: string) => position(a) - position(b) || a.localeCompare(b);
 
 /** Disks come before network interfaces inside a virtual machine. */
 const sorted = (nodes: GraphNode[]) =>
@@ -72,13 +76,14 @@ const LEVELS: { of: (node: GraphNode) => string; compare: (a: string, b: string)
   { of: ({ type }) => groupOf(type), compare: byPosition(Object.keys(GROUP_LABELS)), label: (name) => GROUP_LABELS[name as FolderGroup] },
 ];
 
-/** The resource each one sits in or belongs to, by key. Resources outside any network or machine are left out. */
+/** The resource each one sits in or belongs to, by key. Resources that stand alone are left out. */
 function findParents(graph: Graph): Map<string, string> {
   const owner = new Map<string, string>();
   const subnetOf = new Map<string, string>();
   const nicsOf = new Map<string, string[]>();
   for (const { source, target, relation } of graph.edges) {
     const [from, to] = [graph.nodes.get(source)!, graph.nodes.get(target)!];
+    if (from.type === ENDPOINT && to.type === NIC) owner.set(target, source);
     if (from.type === VM && (to.type === NIC || to.type === DISK)) {
       // A shared disk belongs to several machines, but can only be drawn in one.
       if (!owner.has(target)) owner.set(target, source);
@@ -92,12 +97,12 @@ function findParents(graph: Graph): Map<string, string> {
   const parents = new Map<string, string>();
   for (const node of graph.nodes.values()) {
     let parent = owner.get(node.key) ?? subnetOf.get(node.key);
-    if (node.type === SUBNET) parent = parseArmId(node.id)[1]?.id.toLowerCase();
     if (node.type === VM) {
       const nics = nicsOf.get(node.key) ?? [];
       const primary = primaryNic(node);
       parent = [...nics.filter((nic) => nic === primary), ...nics].map((nic) => subnetOf.get(nic)).find(Boolean);
     }
+    parent ??= parseArmId(node.id)[1]?.id.toLowerCase();
     if (parent && graph.nodes.has(parent)) parents.set(node.key, parent);
   }
   return parents;
@@ -122,6 +127,7 @@ export function fileResources(graph: Graph): Filing {
   const parents = findParents(graph);
   const children = Map.groupBy(graph.nodes.values(), ({ key }) => parents.get(key));
   const unitOf = new Map<string, string>();
+  const isFolder = ({ key, type }: GraphNode) => type === VNET || type === SUBNET || type === VM || children.has(key);
 
   function folder(path: string, label: string, inside: GraphNode[], own: Pick<Folder, 'type' | 'node'>): Folder {
     const folders = sorted(inside.filter(isFolder)).map((node) =>
@@ -143,7 +149,7 @@ export function fileResources(graph: Graph): Filing {
         ...networks,
         ...[...types.keys()]
           .sort(byType)
-          .map((type) => folder(`${parent}|${type}`, RESOURCE_TYPES[type]?.label ?? type, types.get(type)!, { type })),
+          .map((type) => folder(`${parent}|${type}`, typeLabel(type), types.get(type)!, { type })),
       ];
     }
     const groups = Map.groupBy(nodes, level.of);

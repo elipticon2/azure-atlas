@@ -1,6 +1,6 @@
 import { Hono, type Context } from 'hono';
 import { bodyLimit } from 'hono/body-limit';
-import { RESOURCE_TYPES } from '../shared/resourceTypes';
+import { SKIPPED_TYPES } from '../shared/resourceTypes';
 import { isScope, parseSiteId, type Scope } from '../shared/scope';
 import { findSettingLinks, type AppSettingsResult, type SettingLink } from '../shared/settings';
 
@@ -21,14 +21,14 @@ app.use('*', async (c, next) => {
 });
 app.use('*', bodyLimit({ maxSize: 64 * 1024 }));
 
-/** One page of supported resources. The browser asks for further pages with the returned $skipToken. */
+/** One page of resources. The browser asks for further pages with the returned $skipToken. */
 app.post('/resources', (c) => {
-  const types = Object.keys(RESOURCE_TYPES).map((type) => `'${type}'`).join(', ');
+  const types = SKIPPED_TYPES.map((type) => `'${type}'`).join(', ');
   return runQuery(c, (scope) =>
     [
       'resources',
       ...groupFilter(scope),
-      `where type in~ (${types})`,
+      `where type !in~ (${types})`,
       'project id, name, type, kind, location, resourceGroup, subscriptionId, managedBy, identity, sku, tags, properties',
       'order by id asc',
     ].join(' | '),

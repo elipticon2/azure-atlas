@@ -19,6 +19,7 @@ it('sends a scoped query to Azure only and passes the page through', async () =>
   const sent = JSON.parse(init.body as string);
   expect(sent.subscriptions).toEqual([scope.subscriptionId]);
   expect(sent.query).toContain("where resourceGroup =~ 'rg-one'");
+  expect(sent.query).toContain("where type !in~ ('microsoft.compute/virtualmachines/extensions'");
   expect(sent.options.$skipToken).toBe('page2');
 });
 

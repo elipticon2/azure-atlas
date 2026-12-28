@@ -64,6 +64,8 @@ interface Block {
 }
 
 interface Options {
+  /** The folders of the whole graph when drawing part of it, so that regions keep their colours and names. */
+  all?: Folder[];
   hidden: ReadonlySet<string>;
   isOpen: (path: string) => boolean;
   /** Width divided by height of the space to fill. */
@@ -83,7 +85,7 @@ export const cardTitle = ({ open, label, count }: Pick<Card, 'open' | 'label' | 
   open || count === 0 ? label : `${label} (${count})`;
 
 export function buildView(graph: Graph, folders: Folder[], options: Options): View {
-  const { hidden, isOpen, aspect, regionFont = FONT.region } = options;
+  const { all = folders, hidden, isOpen, aspect, regionFont = FONT.region } = options;
   const cards: Card[] = [];
   const placed: Placed[] = [];
   const shownAs = new Map<string, string>();
@@ -176,21 +178,21 @@ export function buildView(graph: Graph, folders: Folder[], options: Options): Vi
     };
   }
 
-  const main = folders.reduce((a, b) => (b.count > a.count ? b : a), folders[0]!);
-  let tint = 0;
+  const main = all.reduce((a, b) => (b.count > a.count ? b : a), all[0]!);
+  const known = all.flatMap(({ folders: regions }) => regions.map(({ path }) => path)).filter((path) => !/\|(global|unknown)$/.test(path));
+  const tints = new Map(known.map((path, i) => [path, i]));
   const regions = folders.flatMap((subscription) =>
     subscription.folders.filter(visible).map((region) => {
-      const known = !/\|(global|unknown)$/.test(region.path);
-      const title = regionTitle(subscription, region, subscription === main);
-      return { count: region.count, block: card(region, 'region', title, known ? tint++ : null, 0) };
+      const title = regionTitle(subscription, region, subscription.path === main.path);
+      return { count: region.count, block: card(region, 'region', title, tints.get(region.path) ?? null, 0) };
     }),
   );
   // By size of region, not of card, so that the order stays when folders open and close.
   regions.sort((a, b) => b.count - a.count);
-  const all = pack(regions.map(({ block }) => block), aspect, 0, GAP * 2);
-  all.place(0, 0);
+  const packed = pack(regions.map(({ block }) => block), aspect, 0, GAP * 2);
+  packed.place(0, 0);
 
-  return { cards, placed, links: mergeLinks(graph, shownAs, placedIn), width: all.w, height: all.h, shownAs };
+  return { cards, placed, links: mergeLinks(graph, shownAs, placedIn), width: packed.w, height: packed.h, shownAs };
 }
 
 /** Regions of another subscription say so, because the canvas has no box for the subscription itself. */

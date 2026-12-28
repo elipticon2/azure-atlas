@@ -22,13 +22,18 @@ const VNET = 'Microsoft.Network/virtualNetworks/vnet-shop';
 const LB = 'Microsoft.Network/loadBalancers/lb-orders';
 const IDENTITY = 'Microsoft.ManagedIdentity/userAssignedIdentities/id-shop';
 
+const GLOBAL = { location: 'global' };
+const PRIVATE_ZONE = 'Microsoft.Network/privateDnsZones/privatelink.vaultcore.azure.net';
 const NORTH = { location: 'northeurope' };
 const VNET_NORTH = 'Microsoft.Network/virtualNetworks/vnet-shop-north';
 const GATEWAY = 'Microsoft.Network/applicationGateways/agw-shop';
 const NODE_GROUP = 'MC_rg-shop_aks-search_northeurope';
 
-const scaleSet = (subnet: string, backends = {}) => ({
+const IMAGE = 'Microsoft.Compute/galleries/gal_shop/images/catalog';
+
+const scaleSet = (subnet: string, backends = {}, imageReference = {}) => ({
   virtualMachineProfile: {
+    storageProfile: { imageReference },
     networkProfile: {
       networkInterfaceConfigurations: [
         { properties: { ipConfigurations: [{ properties: { subnet: ref(`${VNET_NORTH}/subnets/${subnet}`), ...backends } }] } },
@@ -83,13 +88,14 @@ export const SAMPLE_RESOURCES: AzureResource[] = [
   res(VNET, {
     addressSpace: { addressPrefixes: ['10.20.0.0/16'] },
     subnets: [
-      { ...ref(`${VNET}/subnets/snet-app`), name: 'snet-app', properties: { addressPrefix: '10.20.1.0/24', networkSecurityGroup: ref('Microsoft.Network/networkSecurityGroups/nsg-app') } },
+      { ...ref(`${VNET}/subnets/snet-app`), name: 'snet-app', properties: { addressPrefix: '10.20.1.0/24', networkSecurityGroup: ref('Microsoft.Network/networkSecurityGroups/nsg-app'), routeTable: ref('Microsoft.Network/routeTables/rt-app') } },
       { ...ref(`${VNET}/subnets/snet-web`), name: 'snet-web', properties: { addressPrefix: '10.20.2.0/24' } },
       { ...ref(`${VNET}/subnets/snet-data`), name: 'snet-data', properties: { addressPrefix: '10.20.3.0/24' } },
     ],
     virtualNetworkPeerings: [{ properties: { remoteVirtualNetwork: ref('Microsoft.Network/virtualNetworks/vnet-hub', 'rg-hub') } }],
   }),
   res('Microsoft.Network/networkSecurityGroups/nsg-app', { subnets: [ref(`${VNET}/subnets/snet-app`)] }),
+  res('Microsoft.Network/routeTables/rt-app', { routes: [], subnets: [ref(`${VNET}/subnets/snet-app`)] }),
   res('Microsoft.Network/publicIPAddresses/pip-orders', { ipConfiguration: ref(`${LB}/frontendIPConfigurations/public`) }),
   res(LB, {
     frontendIPConfigurations: [{ properties: { publicIPAddress: ref('Microsoft.Network/publicIPAddresses/pip-orders') } }],
@@ -128,6 +134,14 @@ export const SAMPLE_RESOURCES: AzureResource[] = [
   ...endpoint('vault', 'Microsoft.KeyVault/vaults/kv-shop'),
   ...endpoint('media', 'Microsoft.Storage/storageAccounts/stshopmedia'),
 
+  res('Microsoft.CognitiveServices/accounts/ai-shop', { provisioningState: 'Succeeded' }, { kind: 'OpenAI' }),
+  res('Microsoft.Automation/automationAccounts/aa-shop', { state: 'Ok' }),
+  res('Microsoft.Automation/automationAccounts/aa-shop/runbooks/stop-idle-vms', { runbookType: 'PowerShell' }),
+  res('Microsoft.Compute/galleries/gal_shop', {}, NORTH),
+  res(IMAGE, { osType: 'Linux' }, NORTH),
+  res(PRIVATE_ZONE, { numberOfRecordSets: 2 }, GLOBAL),
+  res(`${PRIVATE_ZONE}/virtualNetworkLinks/link-shop`, { virtualNetwork: ref(VNET) }, GLOBAL),
+  res('Microsoft.Network/dnsZones/shop.example', { numberOfRecordSets: 4 }, GLOBAL),
   res(
     'Microsoft.Network/trafficManagerProfiles/tm-shop',
     {
@@ -136,7 +150,7 @@ export const SAMPLE_RESOURCES: AzureResource[] = [
         properties: { targetResourceId: rid(target) },
       })),
     },
-    { location: 'global' },
+    GLOBAL,
   ),
   res(
     VNET_NORTH,
@@ -157,7 +171,7 @@ export const SAMPLE_RESOURCES: AzureResource[] = [
   ),
   res(
     'Microsoft.Compute/virtualMachineScaleSets/vmss-catalog',
-    scaleSet('snet-catalog', { applicationGatewayBackendAddressPools: [ref(`${GATEWAY}/backendAddressPools/catalog`)] }),
+    scaleSet('snet-catalog', { applicationGatewayBackendAddressPools: [ref(`${GATEWAY}/backendAddressPools/catalog`)] }, ref(IMAGE)),
     NORTH,
   ),
   res(
