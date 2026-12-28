@@ -1,6 +1,10 @@
-import { ArrowUpRightIcon, CheckIcon, CopyIcon } from '@phosphor-icons/react';
+import { CheckIcon, CopyIcon } from '@phosphor-icons/react';
 import { useEffect, useState, useSyncExternalStore } from 'react';
+import { tokenExpiry, tokenProblem } from './azure';
+import { Brand } from './Brand';
 import { SamplePreview } from './SamplePreview';
+import type { Session } from './session';
+import { ThemeSwitch } from './ThemeSwitch';
 
 const TOKEN_COMMAND = 'az account get-access-token --resource https://management.azure.com';
 
@@ -12,70 +16,89 @@ const subscribe = (onChange: () => void) => {
 };
 
 interface Props {
+  session: Session;
   error: string | null;
   /** Resources loaded so far, or null when idle. */
   progress: number | null;
   onSubmit: (token: string, scope: string, readSettings: boolean) => void;
   onCancel: () => void;
+  onResetToken: () => void;
   onSample: () => void;
 }
 
-export function ConnectForm({ error, progress, onSubmit, onCancel, onSample }: Props) {
+export function ConnectForm({ session, error, progress, onSubmit, onCancel, onResetToken, onSample }: Props) {
   const [token, setToken] = useState('');
-  const [scope, setScope] = useState('');
-  const [readSettings, setReadSettings] = useState(true);
+  const [scope, setScope] = useState(session.scope);
+  const [readSettings, setReadSettings] = useState(session.readSettings);
   const showPreview = useSyncExternalStore(subscribe, () => wideScreen.matches);
   const loading = progress !== null;
+  const savedProblem = session.token ? tokenProblem(session.token) : null;
+  const saved = session.token !== '' && !savedProblem;
+  const expiry = saved ? tokenExpiry(session.token) : null;
 
   return (
     <main className="connect">
       <div className="connect-panel">
-        <p className="brand">
-          Azure <span>Atlas</span>
-        </p>
-        <h1>
-          <span>See what your </span>
-          <span>Azure resources </span>
-          <span>depend on.</span>
-        </h1>
+        <header>
+          <Brand />
+          <ThemeSwitch />
+        </header>
+        <h1>See what your Azure resources depend on.</h1>
         <p className="lede">Choose a subscription or resource group. Atlas draws the links between the resources it finds.</p>
         <form
           onSubmit={(event) => {
             event.preventDefault();
-            onSubmit(token, scope, readSettings);
+            onSubmit(saved ? session.token : token, scope, readSettings);
           }}
         >
-          <div className="field">
-            <label htmlFor="token">Bearer token</label>
-            <input
-              id="token"
-              type="password"
-              autoComplete="off"
-              spellCheck={false}
-              required
-              value={token}
-              onChange={(event) => setToken(event.target.value)}
-              aria-describedby="token-help"
-            />
-            <div id="token-help" className="help">
-              <CopyCommand />
-              The token is kept in this tab's memory only. Atlas reads from Azure and never changes anything.
+          {saved ? (
+            <div className="field well saved">
+              <p>
+                <small>Bearer token</small>
+                Saved{expiry && `, valid until ${expiry.toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' })}`}
+              </p>
+              <button type="button" onClick={onResetToken} disabled={loading}>
+                Reset token
+              </button>
             </div>
-          </div>
+          ) : (
+            <div className="field">
+              <div className="well">
+                <label htmlFor="token">Bearer token</label>
+                <input
+                  id="token"
+                  type="password"
+                  autoComplete="off"
+                  spellCheck={false}
+                  required
+                  value={token}
+                  onChange={(event) => setToken(event.target.value)}
+                  aria-describedby="token-help"
+                />
+              </div>
+              <div id="token-help" className="help">
+                <CopyCommand />
+                {savedProblem ? 'The saved token no longer works. ' : ''}
+                The token stays in this browser until you reset it. Atlas reads from Azure and never changes anything.
+              </div>
+            </div>
+          )}
 
           <div className="field">
-            <label htmlFor="scope">Scope</label>
-            <input
-              id="scope"
-              type="text"
-              autoComplete="off"
-              spellCheck={false}
-              required
-              placeholder="/subscriptions/…/resourceGroups/…"
-              value={scope}
-              onChange={(event) => setScope(event.target.value)}
-              aria-describedby="scope-help"
-            />
+            <div className="well">
+              <label htmlFor="scope">Scope</label>
+              <input
+                id="scope"
+                type="text"
+                autoComplete="off"
+                spellCheck={false}
+                required
+                placeholder="/subscriptions/…/resourceGroups/…"
+                value={scope}
+                onChange={(event) => setScope(event.target.value)}
+                aria-describedby="scope-help"
+              />
+            </div>
             <div id="scope-help" className="help">
               A subscription ID, a resource group path, or its Azure portal link.
             </div>
@@ -106,9 +129,6 @@ export function ConnectForm({ error, progress, onSubmit, onCancel, onSample }: P
           <div className="actions">
             <button type="submit" className="primary" disabled={loading}>
               {loading ? 'Loading' : 'Build graph'}
-              <span className="orb">
-                <ArrowUpRightIcon size={18} />
-              </span>
             </button>
             {loading ? (
               <button type="button" onClick={onCancel}>

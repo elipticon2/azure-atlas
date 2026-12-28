@@ -1,11 +1,12 @@
 import { ArrowsInSimpleIcon, ArrowsOutSimpleIcon, CornersOutIcon } from '@phosphor-icons/react';
 import cytoscape, { type Core, type ElementDefinition, type EventObject, type StylesheetJson } from 'cytoscape';
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { Actions, type ResourceActions } from './Actions';
 import { allFolders, fileResources, pathsTo } from './folders';
 import type { Graph, Related } from './graph';
 import { nodeIcon, typeIcon } from './icons';
 import type { Isolated } from './isolate';
+import { useTheme } from './theme';
 import { buildView, cardTitle, FONT, headingHeight, ICON, PAD, titleStart, type Card, type View, type ViewLink } from './view';
 
 interface Props {
@@ -21,13 +22,15 @@ interface Props {
   onSelect: (key: string | null) => void;
   /** Shows the graph as an illustration: no panning, zooming, folding, buttons or legend. */
   preview?: boolean;
+  /** Drawn over the canvas, on the right or, on phones, at the bottom. */
+  children?: ReactNode;
 }
 
 /** Above this many resources, subnets and type folders start closed. */
 const MAX_OPEN_RESOURCES = 60;
 const TINTS = 5;
 /** Phones start with more folders closed, because open ones would be too small to read. */
-const narrow = window.matchMedia('(max-width: 860px)');
+export const narrow = window.matchMedia('(max-width: 860px)');
 export const reducedMotion = window.matchMedia('(prefers-reduced-motion: reduce)');
 
 const MONO = '"Geist Mono Variable", ui-monospace, monospace';
@@ -51,9 +54,9 @@ function stylesheet(): StylesheetJson {
         'z-index': 0,
       },
     },
-    { selector: '.region', style: { 'corner-radius': 18, 'background-color': color('card-plain') } },
+    { selector: '.region', style: { 'corner-radius': 14, 'background-color': color('card-plain') } },
     ...Array.from({ length: TINTS }, (_, i) => ({ selector: `.region[tint = ${i}]`, style: { 'background-color': color(`card-${i + 1}`) } })),
-    { selector: '.group', style: { 'corner-radius': 13, 'background-opacity': 0.5 } },
+    { selector: '.group', style: { 'corner-radius': 10, 'background-opacity': 0.5 } },
     // Subnets are tinted to stand out from the white network around them and the white machines inside.
     { selector: '.card.subnet', style: { 'background-color': color('card-plain') } },
     { selector: '.closed', style: { 'border-color': color('card-muted'), 'z-index': 4 } },
@@ -73,7 +76,7 @@ function stylesheet(): StylesheetJson {
         'text-halign': 'right',
         'text-valign': 'center',
         'text-events': 'yes',
-        'min-zoomed-font-size': 6,
+        'min-zoomed-font-size': 5,
         'z-index': 5,
       },
     },
@@ -217,17 +220,26 @@ function tapTarget(event: EventObject, regionFont: number): { select: string } |
   return card.node && !onArrow ? { select: card.node.key } : { fold: card.path };
 }
 
-/** Fits everything into the part of the canvas that the buttons and legend leave free. */
-function fit(cy: Core, preview: boolean) {
+/** Fits everything into the part of the canvas that the buttons, legend and details card leave free. */
+function fit(cy: Core, preview: boolean, overlay: HTMLElement | null) {
   const box = cy.elements().boundingBox();
   if (!box.w || !box.h) return;
-  const [side, top, bottom] = preview ? [28, 28, 28] : [16, 60, narrow.matches ? 76 : 56];
-  const [width, height] = [cy.width() - side * 2, cy.height() - top - bottom];
+  const free = freeArea(overlay, cy.width(), cy.height());
+  const legend = free.height < cy.height() ? 16 : narrow.matches ? 76 : 60;
+  const [left, right, top, bottom] = preview ? [28, 28, 28, 28] : narrow.matches ? [16, 16, 64, legend] : [72, 16, 16, legend];
+  const [width, height] = [Math.max(free.width - left - right, 80), Math.max(free.height - top - bottom, 80)];
   const zoom = Math.min(width / box.w, height / box.h, 1.5);
   cy.viewport({
     zoom,
-    pan: { x: side + (width - box.w * zoom) / 2 - box.x1 * zoom, y: top + (height - box.h * zoom) / 2 - box.y1 * zoom },
+    pan: { x: left + (width - box.w * zoom) / 2 - box.x1 * zoom, y: top + (height - box.h * zoom) / 2 - box.y1 * zoom },
   });
+}
+
+/** What the details card leaves uncovered: the canvas on its left or, on phones, above it. */
+function freeArea(overlay: HTMLElement | null, width: number, height: number) {
+  const card = overlay?.firstElementChild as HTMLElement | null | undefined;
+  if (!card) return { width, height };
+  return card.offsetLeft > width / 3 ? { width: card.offsetLeft, height } : { width, height: card.offsetTop };
 }
 
 /** Virtual networks start open even in a big graph, to show their subnets. */
@@ -240,10 +252,17 @@ function allInView(cy: Core): boolean {
   return box.x1 >= x1 && box.y1 >= y1 && box.x2 <= x2 && box.y2 <= y2;
 }
 
-export function GraphCanvas({ graph, isolated = null, hidden, selected, related, actions: offered = null, onSelect, preview = false }: Props) {
+export function GraphCanvas({ graph, isolated = null, hidden, selected, related, actions: offered = null, onSelect, preview = false, children }: Props) {
   const container = useRef<HTMLDivElement>(null);
   const instance = useRef<Core | null>(null);
   const menu = useRef<HTMLDivElement>(null);
+  const overlay = useRef<HTMLDivElement>(null);
+  /** True until the user moves the view, so that a resized canvas can be filled again. */
+  const fitted = useRef(true);
+  const fitAll = (cy: Core) => {
+    fitted.current = true;
+    fit(cy, preview, overlay.current);
+  };
   const filing = fileResources(graph);
   const { unitOf } = filing;
   const folders = isolated?.folders ?? filing.folders;
@@ -324,6 +343,9 @@ export function GraphCanvas({ graph, isolated = null, hidden, selected, related,
       const target = tapTarget(event, regionFont.current);
       element.style.cursor = target && ('select' in target || !preview) ? 'pointer' : '';
     });
+    cy.on('dragpan scrollzoom pinchzoom', () => {
+      fitted.current = false;
+    });
     const restyle = () => cy.style(stylesheet());
     // Canvas text does not update by itself when a web font arrives.
     void document.fonts.load(`11px ${MONO}`).then(() => {
@@ -331,7 +353,7 @@ export function GraphCanvas({ graph, isolated = null, hidden, selected, related,
     });
     const resize = new ResizeObserver(() => {
       cy.resize();
-      if (preview) fit(cy, preview);
+      if (fitted.current) fit(cy, preview, overlay.current);
     });
     resize.observe(element);
     return () => {
@@ -350,7 +372,8 @@ export function GraphCanvas({ graph, isolated = null, hidden, selected, related,
     anchor.current = null;
     const before = kept ? cy.getElementById(titleId(kept)).renderedPosition() : undefined;
 
-    const aspect = cy.width() / Math.max(cy.height(), 1);
+    const free = freeArea(overlay.current, cy.width(), cy.height());
+    const aspect = free.width / Math.max(free.height, 1);
     const build = (font: number) => buildView(graph, folders, { all: filing.folders, hidden, isOpen, aspect, regionFont: font });
     let view = build(FONT.region);
     // A big graph is drawn small, so its region names have to be bigger to stay readable.
@@ -364,7 +387,7 @@ export function GraphCanvas({ graph, isolated = null, hidden, selected, related,
     });
     const after = kept ? cy.getElementById(titleId(kept)).renderedPosition() : undefined;
     if (before && after) cy.panBy({ x: before.x - after.x, y: before.y - after.y });
-    else fit(cy, preview);
+    else fitAll(cy);
     setShown(view);
     // isOpen depends only on what is listed.
   }, [graph, folders, hidden, folded, openLevels, preview]);
@@ -401,16 +424,27 @@ export function GraphCanvas({ graph, isolated = null, hidden, selected, related,
       cy.getElementById(own?.path ?? selected).addClass('selected');
     });
     if (!selected || preview) return;
-    // The details panel may have just opened and narrowed the canvas.
-    cy.resize();
-    // Only move the view when the resource is off screen.
+    // Only move the view when the resource is off screen or under the details card.
     const own = shown.cards.find(({ node }) => node?.key === selected);
     const node = cy.getElementById(own ? titleId(own.path) : selected);
     if (node.empty()) return;
-    const { x1, y1, x2, y2 } = cy.extent();
-    const { x, y } = node.position();
-    if (x < x1 || x > x2 || y < y1 || y > y2) cy.animate({ center: { eles: node }, duration: reducedMotion.matches ? 0 : 250 });
+    const { x, y } = node.renderedPosition();
+    const [width, height] = [cy.width(), cy.height()];
+    const free = freeArea(overlay.current, width, height);
+    const covered = (free.width < width && x > free.width - 48) || (free.height < height && y > free.height - 48);
+    if (!covered && x >= 0 && x <= width && y >= 0 && y <= height) return;
+    fitted.current = false;
+    const target = !covered || x > width || y > height
+      ? { x: free.width / 2, y: free.height / 2 }
+      : free.width < width ? { x: free.width - 48, y } : { x, y: free.height - 48 };
+    cy.animate({ panBy: { x: target.x - x, y: target.y - y }, duration: reducedMotion.matches ? 0 : 250 });
   }, [shown, selected, related, preview]);
+
+  // The colours come from the page's CSS variables, which have just changed.
+  const theme = useTheme();
+  useEffect(() => {
+    instance.current?.style(stylesheet());
+  }, [theme]);
 
   const menuOpen = !preview && offered !== null && menuFor !== null && menuFor === selected;
   useEffect(() => {
@@ -426,10 +460,11 @@ export function GraphCanvas({ graph, isolated = null, hidden, selected, related,
       const { x, y } = node.renderedPosition();
       const half = (node.height() / 2) * cy.zoom() + 8;
       const [w, h] = [element.offsetWidth, element.offsetHeight];
-      const beside = x + half + w + 8 > cy.width() ? x - half - w : x + half;
+      const free = freeArea(overlay.current, cy.width(), cy.height());
+      const beside = x + half + w + 8 > free.width ? x - half - w : x + half;
       const within = (at: number, size: number, room: number) => Math.max(8, Math.min(at, room - size - 8));
-      element.style.left = `${within(card ? x - half : beside, w, cy.width())}px`;
-      element.style.top = `${within(card ? y + half : y - h / 2, h, cy.height())}px`;
+      element.style.left = `${within(card ? x - half : beside, w, free.width)}px`;
+      element.style.top = `${within(card ? y + half : y - h / 2, h, free.height)}px`;
     };
     place();
     cy.on('viewport resize', place);
@@ -458,16 +493,17 @@ export function GraphCanvas({ graph, isolated = null, hidden, selected, related,
         </div>
       )}
       <div className="controls">
-        <button type="button" onClick={expandAll}>
-          <ArrowsOutSimpleIcon size={16} /> Expand all
+        <button type="button" title="Expand all" onClick={expandAll}>
+          <ArrowsOutSimpleIcon size={18} /> <span>Expand all</span>
         </button>
-        <button type="button" onClick={collapseAll}>
-          <ArrowsInSimpleIcon size={16} /> Collapse all
+        <button type="button" title="Collapse all" onClick={collapseAll}>
+          <ArrowsInSimpleIcon size={18} /> <span>Collapse all</span>
         </button>
-        <button type="button" onClick={() => instance.current && fit(instance.current, false)}>
-          <CornersOutIcon size={16} /> Fit to screen
+        <button type="button" title="Fit to screen" onClick={() => instance.current && fitAll(instance.current)}>
+          <CornersOutIcon size={18} /> <span>Fit to screen</span>
         </button>
       </div>
+      <div ref={overlay}>{children}</div>
       <p className="legend">
         {selected ? (
           <>

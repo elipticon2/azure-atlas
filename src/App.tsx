@@ -1,21 +1,25 @@
-import { ArrowsClockwiseIcon, SignOutIcon, StackIcon, XIcon } from '@phosphor-icons/react';
+import { ArrowsClockwiseIcon, KeyIcon, SidebarSimpleIcon, StackIcon, XIcon } from '@phosphor-icons/react';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { SKIPPED_TYPES } from '../shared/resourceTypes';
-import { parseScope, type Scope } from '../shared/scope';
+import { formatScope, parseScope, type Scope } from '../shared/scope';
 import type { ResourceActions } from './Actions';
-import { cleanToken, loadScope, tokenProblem, type LoadResult } from './azure';
+import { AzureError, cleanToken, loadScope, tokenProblem, type LoadResult } from './azure';
+import { Brand } from './Brand';
 import { ConnectForm } from './ConnectForm';
 import { Details } from './Details';
 import { fileResources, pathsTo } from './folders';
 import { buildGraph, relate } from './graph';
-import { GraphCanvas } from './GraphCanvas';
+import { GraphCanvas, narrow } from './GraphCanvas';
 import { connected, isolate, LEVELS } from './isolate';
 import { SAMPLE_HINTS, SAMPLE_RESOURCES } from './sample';
+import { ScopeEditor } from './ScopeEditor';
+import { clearSession, EMPTY_SESSION, readSession, SESSION_KEY, writeSession, type Session } from './session';
 import { Sidebar } from './Sidebar';
+import { ThemeSwitch } from './ThemeSwitch';
 
 interface Loaded extends LoadResult {
   /** Null for the sample data. */
-  source: { scope: Scope; token: string; readSettings: boolean } | null;
+  source: { scope: Scope; readSettings: boolean } | null;
 }
 
 const SAMPLE: Loaded = {
@@ -28,9 +32,13 @@ const SAMPLE: Loaded = {
 };
 
 export function App() {
+  const [session, setSession] = useState(readSession);
   const [loaded, setLoaded] = useState<Loaded | null>(null);
   const [progress, setProgress] = useState<number | null>(null);
   const [error, setError] = useState<string | null>(null);
+  /** The token has expired or Azure refused it. */
+  const [tokenFailed, setTokenFailed] = useState(false);
+  const [sidebarOpen, setSidebarOpen] = useState(() => !narrow.matches);
   const [selected, setSelected] = useState<string | null>(null);
   const [hidden, setHidden] = useState<ReadonlySet<string>>(new Set());
   /** The isolated resource and those expanded since. Empty when the whole graph is shown. */
@@ -40,6 +48,18 @@ export function App() {
   const request = useRef<AbortController | null>(null);
 
   useEffect(() => () => request.current?.abort(), []);
+
+  // A token reset or replaced in one tab is reset or replaced in all of them.
+  useEffect(() => {
+    const sync = (event: StorageEvent) => {
+      if (event.key !== null && event.key !== SESSION_KEY) return;
+      const { token } = readSession();
+      setSession((current) => ({ ...current, token }));
+      if (!token) close();
+    };
+    window.addEventListener('storage', sync);
+    return () => window.removeEventListener('storage', sync);
+  }, []);
 
   const fullGraph = useMemo(() => loaded && buildGraph(loaded.resources, loaded.hints), [loaded]);
   const graph = useMemo(
@@ -63,43 +83,74 @@ export function App() {
     return graph && present.length > 0 ? isolate(graph, fileResources(graph).folders, present) : null;
   }, [graph, centers]);
 
-  async function load(scope: Scope, token: string, readSettings: boolean) {
+  function remember(next: Session) {
+    setSession(next);
+    writeSession(next);
+  }
+
+  /** Resolves to true once the scope is loaded. */
+  async function load(tokenInput: string, scopeInput: string, readSettings: boolean): Promise<boolean> {
+    const token = cleanToken(tokenInput);
+    const scope = parseScope(scopeInput);
+    const problem = tokenProblem(token);
+    setTokenFailed(problem !== null);
+    if (problem || !scope) {
+      setError(problem ?? 'Enter a subscription ID, or the path of a subscription or resource group.');
+      return false;
+    }
     request.current?.abort();
     const controller = new AbortController();
     request.current = controller;
     setError(null);
     setProgress(0);
+    remember({ ...session, token });
     try {
       const result = await loadScope(scope, token, readSettings, controller.signal, setProgress);
-      setLoaded({ ...result, source: { scope, token, readSettings } });
+      if (controller.signal.aborted) return false;
+      const path = formatScope(scope);
+      // A refresh keeps the view. Another scope starts afresh.
+      if (!loaded?.source || formatScope(loaded.source.scope) !== path) resetView();
+      setLoaded({ ...result, source: { scope, readSettings } });
       setSelected(null);
+      remember({ token, scope: path, readSettings });
+      return true;
     } catch (cause) {
-      if (controller.signal.aborted) return;
+      if (controller.signal.aborted) return false;
+      setTokenFailed(cause instanceof AzureError && cause.status === 401);
       setError(cause instanceof Error ? cause.message : 'Loading failed.');
+      return false;
     } finally {
       if (request.current === controller) setProgress(null);
     }
   }
 
-  function submit(tokenInput: string, scopeInput: string, readSettings: boolean) {
-    const token = cleanToken(tokenInput);
-    const scope = parseScope(scopeInput);
-    const problem = tokenProblem(token);
-    if (problem) setError(problem);
-    else if (!scope) setError('Enter a subscription ID, or the path of a subscription or resource group.');
-    else void load(scope, token, readSettings);
+  function cancel() {
+    request.current?.abort();
+    setProgress(null);
   }
 
-  function reset() {
-    request.current?.abort();
-    setLoaded(null);
-    setProgress(null);
-    setError(null);
+  function resetView() {
     setSelected(null);
     setHidden(new Set());
     setCenters([]);
     setShowInferred(true);
     setShowAccess(true);
+  }
+
+  /** Back to the connect screen. */
+  function close() {
+    cancel();
+    setLoaded(null);
+    setError(null);
+    setTokenFailed(false);
+    resetView();
+  }
+
+  /** Forgets the token. The scope stays filled in until the tab is closed. */
+  function resetToken() {
+    close();
+    clearSession();
+    setSession({ ...EMPTY_SESSION, scope: session.scope, readSettings: session.readSettings });
   }
 
   function select(key: string | null) {
@@ -115,12 +166,14 @@ export function App() {
   if (!loaded || !graph) {
     return (
       <ConnectForm
+        session={session}
         error={error}
         progress={progress}
-        onSubmit={submit}
-        onCancel={reset}
+        onSubmit={load}
+        onCancel={cancel}
+        onResetToken={resetToken}
         onSample={() => {
-          reset();
+          close();
           setLoaded(SAMPLE);
         }}
       />
@@ -151,30 +204,63 @@ export function App() {
   return (
     <div className="workspace">
       <header className="topbar">
-        <strong className="brand">
-          Azure <span>Atlas</span>
-        </strong>
-        <span className="scope" title={source?.scope.subscriptionId}>
-          {source ? (source.scope.resourceGroup ?? `Subscription ${source.scope.subscriptionId}`) : 'Sample data'}
-        </span>
-        <span className="count">
-          {graph.nodes.size} resources, {graph.edges.length} links
-        </span>
+        <button
+          type="button"
+          className="icon"
+          aria-expanded={sidebarOpen}
+          aria-controls="sidebar"
+          aria-label={sidebarOpen ? 'Hide the sidebar' : 'Show the sidebar'}
+          title={sidebarOpen ? 'Hide the sidebar' : 'Show the sidebar'}
+          onClick={() => setSidebarOpen(!sidebarOpen)}
+        >
+          <SidebarSimpleIcon size={18} />
+        </button>
+        <Brand />
+        {source ? (
+          <ScopeEditor
+            name={source.scope.resourceGroup ?? `Subscription ${source.scope.subscriptionId}`}
+            value={formatScope(source.scope)}
+            loading={progress !== null}
+            onChange={(scope) => load(session.token, scope, source.readSettings)}
+            onCancel={cancel}
+          />
+        ) : (
+          <span className="scope">
+            <small>Scope</small>
+            <span>Sample data</span>
+          </span>
+        )}
+        <dl className="stats">
+          <div>
+            <dt>Resources</dt>
+            <dd>{graph.nodes.size}</dd>
+          </div>
+          <div>
+            <dt>Links</dt>
+            <dd>{graph.edges.length}</dd>
+          </div>
+        </dl>
+        <ThemeSwitch />
         {source && (
-          <button type="button" onClick={() => void load(source.scope, source.token, source.readSettings)} disabled={progress !== null}>
+          <button type="button" onClick={() => void load(session.token, formatScope(source.scope), source.readSettings)} disabled={progress !== null}>
             <ArrowsClockwiseIcon size={16} />
             {progress === null ? 'Refresh' : 'Refreshing'}
           </button>
         )}
-        <button type="button" onClick={reset}>
-          {source ? <SignOutIcon size={16} /> : <XIcon size={16} />}
-          {source ? 'Disconnect' : 'Close sample'}
+        <button type="button" onClick={source ? resetToken : close}>
+          {source ? <KeyIcon size={16} /> : <XIcon size={16} />}
+          {source ? 'Reset token' : 'Close sample'}
         </button>
       </header>
       {error && (
-        <p className="banner" role="alert">
-          {error}
-        </p>
+        <div className="banner" role="alert">
+          <p>{error}</p>
+          {tokenFailed && (
+            <button type="button" onClick={resetToken}>
+              Enter a new token
+            </button>
+          )}
+        </div>
       )}
       {loaded.truncated && (
         <p className="banner">This scope is too large to load fully, so links may be missing. Try a resource group.</p>
@@ -198,8 +284,9 @@ export function App() {
           </button>
         </div>
       )}
-      <main className={selectedNode ? 'panes with-details' : 'panes'}>
+      <main className={sidebarOpen ? 'panes' : 'panes wide'}>
         <Sidebar
+          open={sidebarOpen}
           graph={graph}
           hidden={hidden}
           onHidden={setHidden}
@@ -225,10 +312,11 @@ export function App() {
             related={related}
             actions={actions}
             onSelect={select}
-          />
-        )}
-        {selectedNode && related && actions && (
-          <Details graph={graph} node={selectedNode} related={related} actions={actions} inView={inView} onSelect={select} />
+          >
+            {selectedNode && related && actions && (
+              <Details key={selectedNode.key} graph={graph} node={selectedNode} related={related} actions={actions} inView={inView} onSelect={select} />
+            )}
+          </GraphCanvas>
         )}
       </main>
     </div>

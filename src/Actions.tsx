@@ -15,14 +15,14 @@ export function Actions({ onIsolate, onExpand, more, onShowAll }: ResourceAction
   return (
     <>
       {onExpand && (
-        <button type="button" onClick={onExpand} disabled={more === 0}>
+        <button type="button" className="main" onClick={onExpand} disabled={more === 0}>
           <ArrowsOutCardinalIcon size={16} />
           {more === 0 ? 'Nothing more to expand' : 'Expand'}
           {more > 0 && <span className="total">+{more}</span>}
         </button>
       )}
       {onIsolate && (
-        <button type="button" onClick={onIsolate}>
+        <button type="button" className={onExpand ? undefined : 'main'} onClick={onIsolate}>
           <CrosshairIcon size={16} /> Isolate
         </button>
       )}

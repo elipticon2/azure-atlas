@@ -17,8 +17,9 @@ az account get-access-token --resource https://management.azure.com
 ```
 
 The token needs read access to the scope. Reading app settings needs more than the Reader role, for
-example Website Contributor; without it Atlas says which links are missing. It is held in the tab's memory, passed through the local
-Worker to `management.azure.com`, and never stored or logged.
+example Website Contributor; without it Atlas says which links are missing. It is kept in this browser (`localStorage`) until
+you choose Reset token, passed through the
+Worker to `management.azure.com`, and never stored or logged there. To load another scope with the same token, click the scope name in the top bar.
 
 ## How it works
 
@@ -26,6 +27,7 @@ Worker to `management.azure.com`, and never stored or logged.
 - `src/graph.ts` turns resources into a graph. `RULES` decides what each link means and which way it points.
 - `src/folders.ts` files resources by subscription, region, and network or non-network. Inside Network resources it
   nests virtual network > subnet > virtual machine > disks and network interfaces, and private endpoints likewise. Everything else is filed by type.
+- `src/theme.ts` holds the light and dark modes. The page follows the system until one is picked. Colours are in `src/styles.css`.
 - `shared/resourceTypes.ts` gives types a name, folder, order and icon. Every other type is loaded too, and shown
   under its ARM type with a generic icon. Only machine extensions are left out (`SKIPPED_TYPES`).
 

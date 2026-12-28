@@ -38,13 +38,24 @@ export function cleanToken(input: string): string {
   return (fromJson ?? text).replace(/^Bearer\s+/i, '').replace(/^"|"$/g, '').trim();
 }
 
-/** Spots tokens that cannot work, before sending them. Azure still does the real validation. */
-export function tokenProblem(token: string, now = Date.now()): string | null {
-  let claims: { exp?: number; aud?: string };
+function tokenClaims(token: string): { exp?: number; aud?: string } | null {
   try {
     const payload = token.split('.')[1]!.replace(/-/g, '+').replace(/_/g, '/');
-    claims = JSON.parse(atob(payload));
+    return JSON.parse(atob(payload));
   } catch {
+    return null;
+  }
+}
+
+export function tokenExpiry(token: string): Date | null {
+  const exp = tokenClaims(token)?.exp;
+  return exp ? new Date(exp * 1000) : null;
+}
+
+/** Spots tokens that cannot work, before sending them. Azure still does the real validation. */
+export function tokenProblem(token: string, now = Date.now()): string | null {
+  const claims = tokenClaims(token);
+  if (!claims) {
     return 'This does not look like an Azure access token. Copy the whole token and try again.';
   }
   if (claims.exp && claims.exp * 1000 <= now) return 'This token has expired. Get a new one and paste it here.';

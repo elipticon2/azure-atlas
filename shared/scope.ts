@@ -29,6 +29,11 @@ export function parseSiteId(id: unknown): (Required<Scope> & { name: string }) |
   return isScope(site) ? site : null;
 }
 
+/** The path that `parseScope` reads back as the same scope. */
+export function formatScope({ subscriptionId, resourceGroup }: Scope): string {
+  return `/subscriptions/${subscriptionId}${resourceGroup ? `/resourceGroups/${resourceGroup}` : ''}`;
+}
+
 /** Accepts a subscription ID, a subscription or resource group path, or a portal URL containing one. */
 export function parseScope(input: string): Scope | null {
   const text = input.trim();

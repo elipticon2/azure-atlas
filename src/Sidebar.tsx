@@ -8,6 +8,8 @@ import { nodeIcon } from './icons';
 const MAX_RESULTS = 50;
 
 interface Props {
+  /** Kept mounted when closed, so that the search and open folders are still there on return. */
+  open: boolean;
   graph: Graph;
   /** Paths of the folders left out of the graph. */
   hidden: ReadonlySet<string>;
@@ -25,6 +27,7 @@ interface Props {
 }
 
 export function Sidebar({
+  open,
   graph,
   hidden,
   onHidden,
@@ -54,9 +57,11 @@ export function Sidebar({
   const skippedTotal = skipped.reduce((sum, { total }) => sum + total, 0);
 
   return (
-    <aside className="sidebar" aria-label="Find and filter">
-      <label htmlFor="search">Find a resource</label>
-      <input id="search" type="search" value={query} onChange={(event) => setQuery(event.target.value)} />
+    <aside id="sidebar" className="sidebar" hidden={!open} aria-label="Find and filter">
+      <div className="well">
+        <label htmlFor="search">Find a resource</label>
+        <input id="search" type="search" value={query} onChange={(event) => setQuery(event.target.value)} />
+      </div>
       {matches && (
         <ul className="results">
           {matches.slice(0, MAX_RESULTS).map((node) => (
