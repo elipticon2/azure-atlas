@@ -25,7 +25,7 @@ Worker to `management.azure.com`, and never stored or logged there. With **Priva
 ## How it works
 
 - `shared/azureApi.ts` holds the Azure Resource Graph queries and the reading of app settings.
-- `worker/` is a stateless Hono API that sends them to Azure. In private mode `src/azure.ts` sends them from the browser
+- `worker/api.ts` is a stateless Hono API that sends them to Azure. `worker/index.ts` runs it on Cloudflare and `server/` on your own server. In private mode `src/azure.ts` sends them from the browser
   instead. The two are never mixed: if a direct call fails, it is not tried through the Worker.
 - `src/graph.ts` turns resources into a graph. `RULES` decides what each link means and which way it points.
 - `src/folders.ts` files resources by subscription, region, and network or non-network. Inside Network resources it
@@ -79,6 +79,15 @@ grouping for very large scopes. Loading stops at 20 pages (up to 20,000 resource
 npm test
 npm run build
 ```
+
+## Your own server
+
+```bash
+npm run package:rhel
+```
+
+This makes `dist/azure-atlas-<version>-rhel9.tar.gz`, with an installer for RHEL 9 and a
+[guide](server/rhel9/INSTALL.md). `server/` runs the same API as the Worker on Node.js, over HTTPS only.
 
 ## Cloudflare
 
