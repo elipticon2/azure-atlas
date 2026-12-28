@@ -48,5 +48,7 @@ npm run build
 
 ## Cloudflare
 
-`npm run deploy` publishes the same code as a Worker. The public `workers.dev` address is disabled in
-`cloudflare.config.ts`: put the app behind Cloudflare Access before giving it a route.
+`npm run deploy` publishes the same code as a Worker. It is served on a public
+`workers.dev` address with no login, so anyone can open it, but they need their own Azure token to load
+anything. To restrict who can open it, turn on Cloudflare Access for the Worker, or set `workersDev` to
+`false` in `cloudflare.config.ts` to take the address down.

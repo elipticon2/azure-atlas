@@ -89,3 +89,14 @@ describe('app settings', () => {
     expect(azure).not.toHaveBeenCalled();
   });
 });
+
+it('sends unencrypted visitors to https, for the page and the API', async () => {
+  const azure = vi.fn();
+  vi.stubGlobal('fetch', azure);
+  for (const path of ['/', '/api/resources']) {
+    const response = await app.request(`http://atlas.example.com${path}`, { method: path === '/' ? 'GET' : 'POST' });
+    expect(response.status).toBe(308);
+    expect(response.headers.get('Location')).toBe(`https://atlas.example.com${path}`);
+  }
+  expect(azure).not.toHaveBeenCalled();
+});
