@@ -13,7 +13,17 @@ import { GraphCanvas, narrow } from './GraphCanvas';
 import { connected, isolate, LEVELS } from './isolate';
 import { SAMPLE_HINTS, SAMPLE_RESOURCES } from './sample';
 import { ScopeEditor } from './ScopeEditor';
-import { clearSession, EMPTY_SESSION, readSession, SESSION_KEY, writeSession, type Session } from './session';
+import {
+  clearSession,
+  EMPTY_SESSION,
+  PRIVATE_KEY,
+  readPrivateMode,
+  readSession,
+  type Session,
+  SESSION_KEY,
+  writePrivateMode,
+  writeSession,
+} from './session';
 import { Sidebar } from './Sidebar';
 import { ThemeSwitch } from './ThemeSwitch';
 
@@ -33,6 +43,8 @@ const SAMPLE: Loaded = {
 
 export function App() {
   const [session, setSession] = useState(readSession);
+  /** Azure is called from this browser instead of through the Worker. */
+  const [privateMode, setPrivateMode] = useState(readPrivateMode);
   const [loaded, setLoaded] = useState<Loaded | null>(null);
   const [progress, setProgress] = useState<number | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -49,9 +61,10 @@ export function App() {
 
   useEffect(() => () => request.current?.abort(), []);
 
-  // A token reset or replaced in one tab is reset or replaced in all of them.
+  // A token reset or replaced in one tab is reset or replaced in all of them, and private mode follows too.
   useEffect(() => {
     const sync = (event: StorageEvent) => {
+      if (event.key === null || event.key === PRIVATE_KEY) setPrivateMode(readPrivateMode());
       if (event.key !== null && event.key !== SESSION_KEY) return;
       const { token } = readSession();
       setSession((current) => ({ ...current, token }));
@@ -105,14 +118,14 @@ export function App() {
     setProgress(0);
     remember({ ...session, token });
     try {
-      const result = await loadScope(scope, token, readSettings, controller.signal, setProgress);
+      const result = await loadScope(scope, token, { readSettings, privateMode }, controller.signal, setProgress);
       if (controller.signal.aborted) return false;
       const path = formatScope(scope);
       // A refresh keeps the view. Another scope starts afresh.
       if (!loaded?.source || formatScope(loaded.source.scope) !== path) resetView();
       setLoaded({ ...result, source: { scope, readSettings } });
       setSelected(null);
-      remember({ token, scope: path, readSettings });
+      remember({ token, scope: path, appSettings: readSettings });
       return true;
     } catch (cause) {
       if (controller.signal.aborted) return false;
@@ -150,7 +163,7 @@ export function App() {
   function resetToken() {
     close();
     clearSession();
-    setSession({ ...EMPTY_SESSION, scope: session.scope, readSettings: session.readSettings });
+    setSession({ ...EMPTY_SESSION, scope: session.scope, appSettings: session.appSettings });
   }
 
   function select(key: string | null) {
@@ -167,6 +180,11 @@ export function App() {
     return (
       <ConnectForm
         session={session}
+        privateMode={privateMode}
+        onPrivateMode={(on) => {
+          setPrivateMode(on);
+          writePrivateMode(on);
+        }}
         error={error}
         progress={progress}
         onSubmit={load}
@@ -239,6 +257,12 @@ export function App() {
             <dt>Links</dt>
             <dd>{graph.edges.length}</dd>
           </div>
+          {source && privateMode && (
+            <div title="This browser calls Azure directly">
+              <dt>Private mode</dt>
+              <dd>On</dd>
+            </div>
+          )}
         </dl>
         <ThemeSwitch />
         {source && (

@@ -16,14 +16,17 @@ Open http://127.0.0.1:5173. Other devices on your network can open `https://<thi
 az account get-access-token --resource https://management.azure.com
 ```
 
-The token needs read access to the scope. Reading app settings needs more than the Reader role, for
+The token needs read access to the scope. Reading app settings is off by default and needs more than the Reader role, for
 example Website Contributor; without it Atlas says which links are missing. It is kept in this browser (`localStorage`) until
 you choose Reset token, passed through the
-Worker to `management.azure.com`, and never stored or logged there. To load another scope with the same token, click the scope name in the top bar.
+Worker to `management.azure.com`, and never stored or logged there. With **Private mode** on, the browser calls
+`management.azure.com` itself and the token never goes to the Worker. To load another scope with the same token, click the scope name in the top bar.
 
 ## How it works
 
-- `worker/` is a stateless Hono API. It builds the Azure Resource Graph queries and forwards them.
+- `shared/azureApi.ts` holds the Azure Resource Graph queries and the reading of app settings.
+- `worker/` is a stateless Hono API that sends them to Azure. In private mode `src/azure.ts` sends them from the browser
+  instead. The two are never mixed: if a direct call fails, it is not tried through the Worker.
 - `src/graph.ts` turns resources into a graph. `RULES` decides what each link means and which way it points.
 - `src/folders.ts` files resources by subscription, region, and network or non-network. Inside Network resources it
   nests virtual network > subnet > virtual machine > disks and network interfaces, and private endpoints likewise. Everything else is filed by type.
@@ -35,7 +38,8 @@ An arrow points from a resource to what it depends on. Solid links are stated by
 inferred, and can be switched off:
 
 - **App settings and connection strings** that name a storage account, SQL server, key vault or web app.
-  They can hold secrets, so the Worker returns only setting names and targets (`shared/settings.ts`).
+  They can hold secrets, so they are off by default, and only setting names and targets are kept (`shared/settings.ts`).
+  In private mode the browser reads the values; otherwise only the Worker does.
 
 Access is a relationship of its own, drawn as dotted green lines and never counted as a dependency. It comes from
 **role assignments** held by a managed identity: the identity has access to the resource, and so does everything that

@@ -1,10 +1,12 @@
+import { queryBody, readAppSettings, RESOURCE_GRAPH_URL, retryDelay, type QueryName } from '../shared/azureApi';
 import type { Scope } from '../shared/scope';
 import type { AppSettingsResult } from '../shared/settings';
 import type { AzureResource, Hints, RoleAssignment } from './graph';
 
 const MAX_PAGES = 20;
 const MAX_RETRIES = 4;
-const APPS_PER_REQUEST = 10;
+/** Apps whose settings are read at the same time. The Worker accepts no more than this. */
+const APPS_AT_ONCE = 10;
 
 export class AzureError extends Error {
   constructor(
@@ -65,19 +67,76 @@ export function tokenProblem(token: string, now = Date.now()): string | null {
   return null;
 }
 
-async function post<T>(path: string, token: string, body: unknown, signal: AbortSignal): Promise<T> {
-  for (let attempt = 0; ; attempt++) {
-    const response = await fetch(path, {
-      method: 'POST',
-      headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
-      body: JSON.stringify(body),
+/** How requests get to Azure. The two routes must never be mixed: private mode promises that the token skips the Worker. */
+interface Route {
+  query: (name: QueryName, scope: Scope, skipToken?: string) => Promise<Response>;
+  settings: (ids: string[]) => Promise<AppSettingsResult[]>;
+}
+
+async function send(url: string, init: RequestInit, signal: AbortSignal, unreachable: string): Promise<Response> {
+  try {
+    return await fetch(url, { method: 'POST', cache: 'no-store', signal, ...init });
+  } catch {
+    signal.throwIfAborted();
+    throw new AzureError(0, unreachable);
+  }
+}
+
+/** Through the Worker, which forwards to Azure. */
+function viaWorker(token: string, signal: AbortSignal): Route {
+  const post = (path: string, body: unknown) =>
+    send(
+      `/api/${path}`,
+      { headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' }, body: JSON.stringify(body) },
       signal,
-    });
-    if (response.ok) return response.json();
-    if (response.status === 429 && attempt < MAX_RETRIES) {
-      const seconds = Math.min(Number(response.headers.get('Retry-After')) || 5, 60);
-      await new Promise((resolve) => setTimeout(resolve, seconds * 1000));
+      'Could not reach the Atlas server. Check your connection.',
+    );
+  return {
+    query: (name, scope, skipToken) => post(name, { scope, skipToken }),
+    settings: async (ids) => {
+      const response = await retried(() => post('app-settings', { ids }), signal);
+      return ((await response.json()) as { results: AppSettingsResult[] }).results;
+    },
+  };
+}
+
+/** Private mode: straight from this browser to Azure. */
+function direct(token: string, signal: AbortSignal): Route {
+  const post = (url: string, body?: string) =>
+    send(
+      url,
+      {
+        headers: { Authorization: `Bearer ${token}`, ...(body && { 'Content-Type': 'application/json' }) },
+        body,
+        credentials: 'omit',
+        redirect: 'error',
+      },
+      signal,
+      'Could not reach Azure from this browser. Check your connection, or whether something blocks management.azure.com.',
+    );
+  return {
+    query: (name, scope, skipToken) => post(RESOURCE_GRAPH_URL, queryBody(name, scope, skipToken)),
+    settings: async (ids) => {
+      const results = await Promise.all(ids.map((id) => readAppSettings(id, post)));
       signal.throwIfAborted();
+      return results;
+    },
+  };
+}
+
+async function pause(seconds: number, signal: AbortSignal) {
+  await new Promise((resolve) => setTimeout(resolve, seconds * 1000));
+  signal.throwIfAborted();
+}
+
+/** Waits and tries again while Azure is busy, and turns any other failure into words. */
+async function retried(request: () => Promise<Response>, signal: AbortSignal): Promise<Response> {
+  for (let attempt = 0; ; attempt++) {
+    const response = await request();
+    if (response.ok) return response;
+    if (response.status === 429 && attempt < MAX_RETRIES) {
+      // Azure does not always let a page read the delay, so there is one to fall back on.
+      await pause(Math.min(retryDelay(response.headers) ?? 5 * (attempt + 1), 60), signal);
       continue;
     }
     const payload = await response.json().catch(() => null);
@@ -89,8 +148,8 @@ async function post<T>(path: string, token: string, body: unknown, signal: Abort
 }
 
 async function queryAll<T>(
-  path: string,
-  token: string,
+  route: Route,
+  name: QueryName,
   scope: Scope,
   signal: AbortSignal,
   onProgress?: (loaded: number) => void,
@@ -99,7 +158,8 @@ async function queryAll<T>(
   let skipToken: string | undefined;
   let pages = 0;
   do {
-    const page: QueryPage<T> = await post(path, token, { scope, skipToken }, signal);
+    const response = await retried(() => route.query(name, scope, skipToken), signal);
+    const page: QueryPage<T> = await response.json();
     rows.push(...page.data);
     skipToken = page.$skipToken;
     onProgress?.(rows.length);
@@ -109,13 +169,13 @@ async function queryAll<T>(
 
 const lastSegment = (id: string) => id.slice(id.lastIndexOf('/') + 1).toLowerCase();
 
-async function loadRoles(scope: Scope, token: string, signal: AbortSignal, warnings: string[]): Promise<RoleAssignment[]> {
+async function loadRoles(route: Route, scope: Scope, signal: AbortSignal, warnings: string[]): Promise<RoleAssignment[]> {
   const { rows, truncated } = await queryAll<{ principalId: string; roleId: string; scope: string }>(
-    '/api/role-assignments', token, scope, signal,
+    route, 'role-assignments', scope, signal,
   );
   if (truncated) warnings.push('There are too many role assignments to load them all, so some role links are missing.');
   if (rows.length === 0) return [];
-  const definitions = await queryAll<{ id: string; name: string }>('/api/role-definitions', token, scope, signal);
+  const definitions = await queryAll<{ id: string; name: string }>(route, 'role-definitions', scope, signal);
   const names = new Map(definitions.rows.map(({ id, name }) => [lastSegment(id), name]));
   return rows.map(({ principalId, roleId, scope }) => ({
     principalId,
@@ -125,8 +185,8 @@ async function loadRoles(scope: Scope, token: string, signal: AbortSignal, warni
 }
 
 async function loadSettings(
+  route: Route,
   resources: AzureResource[],
-  token: string,
   signal: AbortSignal,
   warnings: string[],
 ): Promise<AppSettingsResult[]> {
@@ -134,15 +194,10 @@ async function loadSettings(
   const results = new Map<string, AppSettingsResult>();
   let waiting = apps;
   for (let attempt = 0; waiting.length > 0 && attempt <= MAX_RETRIES; attempt++) {
-    if (attempt > 0) {
-      await new Promise((resolve) => setTimeout(resolve, 5000));
-      signal.throwIfAborted();
-    }
-    for (let i = 0; i < waiting.length; i += APPS_PER_REQUEST) {
-      const page = await post<{ results: AppSettingsResult[] }>(
-        '/api/app-settings', token, { ids: waiting.slice(i, i + APPS_PER_REQUEST) }, signal,
-      );
-      for (const result of page.results) results.set(result.id, result);
+    if (attempt > 0) await pause(5, signal);
+    for (let i = 0; i < waiting.length; i += APPS_AT_ONCE) {
+      const batch = waiting.slice(i, i + APPS_AT_ONCE);
+      for (const result of await route.settings(batch)) results.set(result.id, result);
     }
     waiting = apps.filter((id) => results.get(id)?.status === 429);
   }
@@ -162,11 +217,12 @@ async function loadSettings(
 export async function loadScope(
   scope: Scope,
   token: string,
-  readSettings: boolean,
+  { readSettings, privateMode }: { readSettings: boolean; privateMode: boolean },
   signal: AbortSignal,
   onProgress: (loaded: number) => void,
 ): Promise<LoadResult> {
-  const { rows: resources, truncated } = await queryAll<AzureResource>('/api/resources', token, scope, signal, onProgress);
+  const route = (privateMode ? direct : viaWorker)(token, signal);
+  const { rows: resources, truncated } = await queryAll<AzureResource>(route, 'resources', scope, signal, onProgress);
   const warnings: string[] = [];
 
   /** The graph is still useful without the extras, so their failures don't stop the load. */
@@ -183,11 +239,11 @@ export async function loadScope(
 
   const [typeCounts, roles, settings] = await Promise.all([
     optional(
-      queryAll<{ type: string; total: number }>('/api/summary', token, scope, signal).then(({ rows }) => rows),
+      queryAll<{ type: string; total: number }>(route, 'summary', scope, signal).then(({ rows }) => rows),
       null,
     ),
-    optional(loadRoles(scope, token, signal, warnings), [], 'Role assignments could not be loaded.'),
-    readSettings ? optional(loadSettings(resources, token, signal, warnings), [], 'App settings could not be loaded.') : [],
+    optional(loadRoles(route, scope, signal, warnings), [], 'Role assignments could not be loaded.'),
+    readSettings ? optional(loadSettings(route, resources, signal, warnings), [], 'App settings could not be loaded.') : [],
   ]);
 
   return { resources, typeCounts, truncated, hints: { roles, settings }, warnings };

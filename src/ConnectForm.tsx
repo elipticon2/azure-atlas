@@ -17,6 +17,8 @@ const subscribe = (onChange: () => void) => {
 
 interface Props {
   session: Session;
+  privateMode: boolean;
+  onPrivateMode: (on: boolean) => void;
   error: string | null;
   /** Resources loaded so far, or null when idle. */
   progress: number | null;
@@ -26,10 +28,10 @@ interface Props {
   onSample: () => void;
 }
 
-export function ConnectForm({ session, error, progress, onSubmit, onCancel, onResetToken, onSample }: Props) {
+export function ConnectForm({ session, privateMode, onPrivateMode, error, progress, onSubmit, onCancel, onResetToken, onSample }: Props) {
   const [token, setToken] = useState('');
   const [scope, setScope] = useState(session.scope);
-  const [readSettings, setReadSettings] = useState(session.readSettings);
+  const [readSettings, setReadSettings] = useState(session.appSettings);
   const showPreview = useSyncExternalStore(subscribe, () => wideScreen.matches);
   const loading = progress !== null;
   const savedProblem = session.token ? tokenProblem(session.token) : null;
@@ -116,8 +118,31 @@ export function ConnectForm({ session, error, progress, onSubmit, onCancel, onRe
               Find links in app settings
             </label>
             <div id="settings-help" className="help">
-              App settings can hold secrets. The Atlas server reads them and passes on only each setting's name and the
-              resource it points to. This needs more than the Reader role.
+              App settings can hold secrets.{' '}
+              {privateMode
+                ? 'This browser reads them to find links, and never shows or saves their values.'
+                : "The Atlas server reads them and passes on only each setting's name and the resource it points to."}{' '}
+              This needs more than the Reader role.
+            </div>
+          </div>
+
+          <div className="field">
+            <label className="check" htmlFor="private">
+              <input
+                id="private"
+                type="checkbox"
+                role="switch"
+                checked={privateMode}
+                disabled={loading}
+                onChange={(event) => onPrivateMode(event.target.checked)}
+                aria-describedby="private-help"
+              />
+              Private mode
+            </label>
+            <div id="private-help" className="help">
+              {privateMode
+                ? 'On: this browser calls Azure directly, and your token does not go through the Atlas server.'
+                : 'Off: requests go through the Atlas server, which does not store your token. Turn on to call Azure directly.'}
             </div>
           </div>
 
