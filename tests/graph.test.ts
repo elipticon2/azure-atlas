@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { buildGraph, parseArmId, reach } from '../src/graph';
+import { buildGraph, parseArmId, reach, relate } from '../src/graph';
 import { SAMPLE_HINTS, SAMPLE_RESOURCES } from '../src/sample';
 
 const graph = buildGraph(SAMPLE_RESOURCES);
@@ -26,6 +26,14 @@ describe('buildGraph', () => {
     ['orders', 'sql-shop', 'is part of'],
     ['pe-sql', 'sql-shop', 'connects privately to'],
     ['pe-sql', 'nic-pe-sql', 'uses'],
+    ['tm-shop', 'app-storefront', 'sends traffic to'],
+    ['tm-shop', 'pip-gateway', 'sends traffic to'],
+    ['agw-shop', 'vmss-catalog', 'sends traffic to'],
+    ['agw-shop', 'snet-gateway', 'sits in'],
+    ['agw-shop', 'pip-gateway', 'uses'],
+    ['vmss-catalog', 'snet-catalog', 'sits in'],
+    ['aks-search', 'snet-aks', 'sits in'],
+    ['aks-search', 'aks-nodes-vmss', 'runs its nodes on'],
   ])('%s -> %s (%s)', (from, to, relation) => {
     expect(edge(from, to)?.relation).toBe(relation);
     expect(edge(to, from), 'no backwards duplicate').toBeUndefined();
@@ -33,6 +41,25 @@ describe('buildGraph', () => {
 
   it('merges both ends of a link into one edge with both pieces of evidence', () => {
     expect(edge('vm-orders-1', 'nic-orders-1')?.evidence).toHaveLength(2);
+  });
+
+  it('ignores firewall allow-lists, and does not draw what only they mention', () => {
+    const subnet = (name: string) => `/subscriptions/s/resourceGroups/g/providers/Microsoft.Network/virtualNetworks/v/subnets/${name}`;
+    const make = (type: string, properties: Record<string, unknown>) => ({
+      id: `/subscriptions/s/resourceGroups/g/providers/${type}/x`, name: 'x', type, properties,
+    });
+    const rules = [{ id: subnet('allowed') }];
+    const result = buildGraph([
+      make('Microsoft.Storage/storageAccounts', { networkAcls: { virtualNetworkRules: rules, resourceAccessRules: [{ resourceId: subnet('allowed') }] } }),
+      make('Microsoft.KeyVault/vaults', { networkAcls: { virtualNetworkRules: rules } }),
+      make('Microsoft.Sql/servers', { virtualNetworkRules: rules, networkRuleSet: { virtualNetworkRules: rules } }),
+      make('Microsoft.Web/sites', {
+        virtualNetworkSubnetId: subnet('used'),
+        siteConfig: { ipSecurityRestrictions: [{ vnetSubnetResourceId: subnet('allowed') }], scmIpSecurityRestrictions: [{ vnetSubnetResourceId: subnet('allowed') }] },
+      }),
+    ]);
+    expect(result.edges.map((e) => e.relation)).toEqual(['sends outbound traffic through', 'is part of']);
+    expect([...result.nodes.values()].map((n) => n.name)).not.toContain('allowed');
   });
 
   it('marks referenced resources outside the scope', () => {
@@ -73,8 +100,6 @@ describe('inferred links', () => {
     ['app-storefront', 'catalog', 'is configured to use'],
     ['app-storefront', 'func-checkout', 'is configured to use'],
     ['func-checkout', 'stshoparchive', 'is configured to use'],
-    ['id-shop', 'kv-shop', 'has role Key Vault Secrets User on'],
-    ['app-storefront', 'stshopmedia', 'has role Storage Blob Data Reader on'],
   ])('%s -> %s (%s)', (from, to, relation) => {
     expect(between(from, to)).toMatchObject({ relation, inferred: true });
   });
@@ -95,8 +120,8 @@ describe('inferred links', () => {
     });
     const edge = again.edges.find((e) => e.source === node('app-storefront').key && e.target === plan.key)!;
     expect(edge).toMatchObject({ relation: 'runs on', inferred: false });
-    expect(edge.evidence).toHaveLength(2);
-    expect(again.edges).toHaveLength(graph.edges.length);
+    expect(edge.evidence).toHaveLength(1);
+    expect(again.edges).toContainEqual(expect.objectContaining({ kind: 'access', source: edge.source, target: plan.key, relation: 'Reader' }));
   });
 
   it('finds the principal of an identity that lives outside the scope', () => {
@@ -108,5 +133,47 @@ describe('inferred links', () => {
       roles: [{ principalId: 'p1', role: 'Reader', scope: vault.id }],
     });
     expect(result.edges).toContainEqual(expect.objectContaining({ source: outside.toLowerCase(), target: vault.id.toLowerCase() }));
+  });
+});
+
+describe('access', () => {
+  const graph = buildGraph(SAMPLE_RESOURCES, SAMPLE_HINTS);
+  const key = (name: string) => [...graph.nodes.values()].find((n) => n.name === name)!.key;
+  const list = (name: string, side: 'hasAccessTo' | 'accessibleBy') =>
+    relate(graph, key(name))[side].map(({ other, role, via }) => [graph.nodes.get(other)!.name, role, via?.name ?? null]);
+
+  it('follows the managed identities a resource uses', () => {
+    expect(list('vm-orders-1', 'hasAccessTo')).toEqual([['kv-shop', 'Key Vault Secrets User', 'id-shop']]);
+    expect(list('app-storefront', 'hasAccessTo')).toEqual([
+      ['stshopmedia', 'Storage Blob Data Reader', null],
+      ['kv-shop', 'Key Vault Secrets User', 'id-shop'],
+    ]);
+  });
+
+  it('shows what an identity itself has access to', () => {
+    expect(list('id-shop', 'hasAccessTo')).toEqual([['kv-shop', 'Key Vault Secrets User', null]]);
+  });
+
+  it('shows who has access to a resource', () => {
+    const names = list('kv-shop', 'accessibleBy').map(([name, , via]) => `${name}, ${via}`);
+    expect(names.sort()).toEqual(['app-storefront, id-shop', 'func-checkout, id-shop', 'id-shop, null', 'vm-orders-1, id-shop', 'vm-orders-2, id-shop']);
+  });
+
+  it('does not count access as dependency', () => {
+    expect(relate(graph, key('id-shop')).dependencies.size).toBe(0);
+    expect(relate(graph, key('kv-shop')).dependents).not.toContain(key('id-shop'));
+  });
+
+  it('passes on roles on wider scopes', () => {
+    expect(relate(graph, key('vm-orders-1')).widerAccess).toMatchObject([{ role: 'Reader', via: { name: 'id-shop' } }]);
+  });
+
+  it('keeps every role between the same two resources', () => {
+    const scope = graph.nodes.get(key('kv-shop'))!.id;
+    const twice = buildGraph(SAMPLE_RESOURCES, {
+      settings: [],
+      roles: ['Reader', 'Key Vault Reader'].map((role) => ({ principalId: 'principal-shop', role, scope })),
+    });
+    expect(relate(twice, key('id-shop')).hasAccessTo.map(({ role }) => role)).toEqual(['Reader', 'Key Vault Reader']);
   });
 });

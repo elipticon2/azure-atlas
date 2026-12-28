@@ -1,6 +1,6 @@
 import { PauseIcon, PlayIcon } from '@phosphor-icons/react';
 import { useEffect, useMemo, useState } from 'react';
-import { buildGraph, reach } from './graph';
+import { buildGraph, relate } from './graph';
 import { GraphCanvas, reducedMotion } from './GraphCanvas';
 import { SAMPLE_HINTS, SAMPLE_RESOURCES } from './sample';
 import { Tally } from './Tally';
@@ -27,17 +27,14 @@ export function SamplePreview() {
     return () => clearInterval(timer);
   }, [playing]);
 
-  const related = useMemo(
-    () => ({ dependencies: reach(GRAPH, selected, 'dependencies'), dependents: reach(GRAPH, selected, 'dependents') }),
-    [selected],
-  );
+  const related = useMemo(() => relate(GRAPH, selected), [selected]);
 
   return (
     <section className="preview" aria-label="Example graph from sample data">
       <GraphCanvas
         preview
         graph={GRAPH}
-        hiddenTypes={NOTHING_HIDDEN}
+        hidden={NOTHING_HIDDEN}
         selected={selected}
         related={related}
         onSelect={(key) => {

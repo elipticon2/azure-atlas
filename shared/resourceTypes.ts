@@ -1,35 +1,37 @@
-export type Category = 'network' | 'compute' | 'web' | 'data' | 'security';
+/** Decides the folder. */
+export type FolderGroup = 'network' | 'other';
 
 export interface ResourceType {
   label: string;
-  code: string;
-  category: Category;
+  group: FolderGroup;
 }
 
-/** The resource types version one understands. Keys are lower-case ARM types. */
+/** The resource types Atlas understands. Keys are lower-case ARM types. Folders list them in this order. */
 export const RESOURCE_TYPES: Record<string, ResourceType> = {
-  'microsoft.network/virtualnetworks': { label: 'Virtual network', code: 'VNET', category: 'network' },
-  'microsoft.network/virtualnetworks/subnets': { label: 'Subnet', code: 'SNET', category: 'network' },
-  'microsoft.network/networksecuritygroups': { label: 'Network security group', code: 'NSG', category: 'network' },
-  'microsoft.network/networkinterfaces': { label: 'Network interface', code: 'NIC', category: 'network' },
-  'microsoft.network/publicipaddresses': { label: 'Public IP address', code: 'IP', category: 'network' },
-  'microsoft.network/loadbalancers': { label: 'Load balancer', code: 'LB', category: 'network' },
-  'microsoft.network/privateendpoints': { label: 'Private endpoint', code: 'PE', category: 'network' },
-  'microsoft.compute/virtualmachines': { label: 'Virtual machine', code: 'VM', category: 'compute' },
-  'microsoft.compute/disks': { label: 'Managed disk', code: 'DISK', category: 'compute' },
-  'microsoft.web/serverfarms': { label: 'App Service plan', code: 'PLAN', category: 'web' },
-  'microsoft.web/sites': { label: 'Web or function app', code: 'APP', category: 'web' },
-  'microsoft.storage/storageaccounts': { label: 'Storage account', code: 'ST', category: 'data' },
-  'microsoft.sql/servers': { label: 'SQL server', code: 'SQL', category: 'data' },
-  'microsoft.sql/servers/databases': { label: 'SQL database', code: 'DB', category: 'data' },
-  'microsoft.keyvault/vaults': { label: 'Key vault', code: 'KV', category: 'security' },
-  'microsoft.managedidentity/userassignedidentities': { label: 'Managed identity', code: 'ID', category: 'security' },
+  'microsoft.compute/virtualmachines': { label: 'Virtual machine', group: 'network' },
+  'microsoft.compute/virtualmachinescalesets': { label: 'VM scale set', group: 'network' },
+  'microsoft.containerservice/managedclusters': { label: 'AKS cluster', group: 'network' },
+  'microsoft.network/networkinterfaces': { label: 'Network interface', group: 'network' },
+  'microsoft.network/loadbalancers': { label: 'Load balancer', group: 'network' },
+  'microsoft.network/applicationgateways': { label: 'Application gateway', group: 'network' },
+  'microsoft.network/trafficmanagerprofiles': { label: 'Traffic Manager', group: 'network' },
+  'microsoft.network/virtualnetworks': { label: 'Virtual network', group: 'network' },
+  'microsoft.network/virtualnetworks/subnets': { label: 'Subnet', group: 'network' },
+  'microsoft.network/networksecuritygroups': { label: 'Network security group', group: 'network' },
+  'microsoft.network/publicipaddresses': { label: 'Public IP address', group: 'network' },
+  'microsoft.network/privateendpoints': { label: 'Private endpoint', group: 'network' },
+
+  'microsoft.keyvault/vaults': { label: 'Key vault', group: 'other' },
+  'microsoft.web/sites': { label: 'App Service', group: 'other' },
+  'microsoft.storage/storageaccounts': { label: 'Storage account', group: 'other' },
+  'microsoft.web/serverfarms': { label: 'App Service plan', group: 'other' },
+  'microsoft.sql/servers': { label: 'SQL server', group: 'other' },
+  'microsoft.sql/servers/databases': { label: 'SQL database', group: 'other' },
+  'microsoft.compute/disks': { label: 'Managed disk', group: 'other' },
+  'microsoft.managedidentity/userassignedidentities': { label: 'Managed identity', group: 'other' },
 };
 
-export const CATEGORY_LABELS: Record<Category, string> = {
-  network: 'Network',
-  compute: 'Compute',
-  web: 'Web',
-  data: 'Data',
-  security: 'Security and identity',
+export const GROUP_LABELS: Record<FolderGroup, string> = {
+  network: 'Network resources',
+  other: 'Non-network resources',
 };

@@ -5,7 +5,8 @@ import { parseScope, type Scope } from '../shared/scope';
 import { cleanToken, loadScope, tokenProblem, type LoadResult } from './azure';
 import { ConnectForm } from './ConnectForm';
 import { Details } from './Details';
-import { buildGraph, reach } from './graph';
+import { fileResources, pathsTo } from './folders';
+import { buildGraph, relate } from './graph';
 import { GraphCanvas } from './GraphCanvas';
 import { SAMPLE_HINTS, SAMPLE_RESOURCES } from './sample';
 import { Sidebar } from './Sidebar';
@@ -29,23 +30,27 @@ export function App() {
   const [progress, setProgress] = useState<number | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [selected, setSelected] = useState<string | null>(null);
-  const [hiddenTypes, setHiddenTypes] = useState<ReadonlySet<string>>(new Set());
+  const [hidden, setHidden] = useState<ReadonlySet<string>>(new Set());
   const [showInferred, setShowInferred] = useState(true);
+  const [showAccess, setShowAccess] = useState(true);
   const request = useRef<AbortController | null>(null);
 
   useEffect(() => () => request.current?.abort(), []);
 
   const fullGraph = useMemo(() => loaded && buildGraph(loaded.resources, loaded.hints), [loaded]);
   const graph = useMemo(
-    () => (showInferred ? fullGraph : loaded && buildGraph(loaded.resources)),
-    [fullGraph, loaded, showInferred],
+    () =>
+      loaded &&
+      buildGraph(loaded.resources, {
+        settings: showInferred ? loaded.hints.settings : [],
+        roles: showAccess ? loaded.hints.roles : [],
+      }),
+    [loaded, showInferred, showAccess],
   );
   const inferredCount = useMemo(() => fullGraph?.edges.filter((edge) => edge.inferred).length ?? 0, [fullGraph]);
+  const accessCount = useMemo(() => fullGraph?.edges.filter(({ kind }) => kind === 'access').length ?? 0, [fullGraph]);
   const related = useMemo(
-    () =>
-      graph && selected && graph.nodes.has(selected)
-        ? { dependencies: reach(graph, selected, 'dependencies'), dependents: reach(graph, selected, 'dependents') }
-        : null,
+    () => (graph && selected && graph.nodes.has(selected) ? relate(graph, selected) : null),
     [graph, selected],
   );
 
@@ -82,17 +87,17 @@ export function App() {
     setProgress(null);
     setError(null);
     setSelected(null);
-    setHiddenTypes(new Set());
+    setHidden(new Set());
     setShowInferred(true);
+    setShowAccess(true);
   }
 
   function select(key: string | null) {
     // Following a link to a hidden resource should reveal it.
-    const type = key && graph?.nodes.get(key)?.type;
-    if (type && hiddenTypes.has(type)) {
-      const next = new Set(hiddenTypes);
-      next.delete(type);
-      setHiddenTypes(next);
+    const unit = key && graph ? fileResources(graph).unitOf.get(key) : undefined;
+    if (unit) {
+      const covered = pathsTo(unit).filter((path) => hidden.has(path));
+      if (covered.length > 0) setHidden(new Set([...hidden].filter((path) => !covered.includes(path))));
     }
     setSelected(key);
   }
@@ -153,11 +158,14 @@ export function App() {
       <main className={selectedNode ? 'panes with-details' : 'panes'}>
         <Sidebar
           graph={graph}
-          hiddenTypes={hiddenTypes}
-          onHiddenTypes={setHiddenTypes}
+          hidden={hidden}
+          onHidden={setHidden}
           inferredCount={inferredCount}
           showInferred={showInferred}
           onShowInferred={setShowInferred}
+          accessCount={accessCount}
+          showAccess={showAccess}
+          onShowAccess={setShowAccess}
           selected={selected}
           onSelect={select}
           skipped={skipped}
@@ -166,7 +174,7 @@ export function App() {
         {graph.nodes.size === 0 ? (
           <p className="empty">Azure returned no supported resources for this scope.</p>
         ) : (
-          <GraphCanvas graph={graph} hiddenTypes={hiddenTypes} selected={selected} related={related} onSelect={select} />
+          <GraphCanvas graph={graph} hidden={hidden} selected={selected} related={related} onSelect={select} />
         )}
         {selectedNode && related && (
           <Details graph={graph} node={selectedNode} related={related} onSelect={select} />

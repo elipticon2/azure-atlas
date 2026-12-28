@@ -1,12 +1,8 @@
 import { XIcon } from '@phosphor-icons/react';
 import { RESOURCE_TYPES } from '../shared/resourceTypes';
-import type { Graph, GraphNode } from './graph';
+import type { Access, Graph, GraphNode, Related } from './graph';
+import { nodeIcon } from './icons';
 import { Tally } from './Tally';
-
-export interface Related {
-  dependencies: Set<string>;
-  dependents: Set<string>;
-}
 
 interface Props {
   graph: Graph;
@@ -21,6 +17,7 @@ export function Details({ graph, node, related, onSelect }: Props) {
       <button type="button" className="close" aria-label="Close details" onClick={() => onSelect(null)}>
         <XIcon size={16} />
       </button>
+      <img src={nodeIcon(node)} alt="" width={36} height={36} />
       <h2>{node.name}</h2>
       <p className="type">{RESOURCE_TYPES[node.type]?.label ?? node.type}</p>
       {!node.inScope && (
@@ -48,16 +45,17 @@ export function Details({ graph, node, related, onSelect }: Props) {
 
       <Links title="Depends on" direction="dependencies" {...{ graph, node, related, onSelect }} />
       <Links title="Needed by" direction="dependents" {...{ graph, node, related, onSelect }} />
+      <AccessList title="Has access to" list={related.hasAccessTo} graph={graph} onSelect={onSelect} />
+      <AccessList title="Accessible by" list={related.accessibleBy} graph={graph} onSelect={onSelect} />
 
-      {node.otherRoles.length > 0 && (
+      {related.widerAccess.length > 0 && (
         <section>
-          <h3>
-            Roles on wider or undrawn scopes <span className="total">{node.otherRoles.length}</span>
-          </h3>
+          <h3 className="access">Has access to wider scopes</h3>
           <ul>
-            {node.otherRoles.map(({ role, scope }) => (
-              <li key={`${role} ${scope}`} className="role">
-                {role} <code>{scope}</code>
+            {related.widerAccess.map(({ role, scope, via }) => (
+              <li key={`${via?.key} ${role} ${scope}`} className="role">
+                {role}
+                {via && ` through ${via.name}`} <code>{scope}</code>
               </li>
             ))}
           </ul>
@@ -80,9 +78,9 @@ export function Details({ graph, node, related, onSelect }: Props) {
   );
 }
 
-function Links({ title, direction, graph, node, related, onSelect }: Props & { title: string; direction: keyof Related }) {
+function Links({ title, direction, graph, node, related, onSelect }: Props & { title: string; direction: 'dependencies' | 'dependents' }) {
   const forward = direction === 'dependencies';
-  const direct = graph.edges.filter((edge) => (forward ? edge.source : edge.target) === node.key);
+  const direct = graph.edges.filter((edge) => edge.kind === 'dependency' && (forward ? edge.source : edge.target) === node.key);
   const indirect = related[direction].size - new Set(direct.map((edge) => (forward ? edge.target : edge.source))).size;
 
   return (
@@ -95,6 +93,7 @@ function Links({ title, direction, graph, node, related, onSelect }: Props & { t
           return (
             <li key={edge.id}>
               <button type="button" className="link" onClick={() => onSelect(other.key)}>
+                <img src={nodeIcon(other)} alt="" width={18} height={18} />
                 {other.name}
                 <small>
                   {forward ? edge.relation : `${edge.relation} this`}
@@ -112,6 +111,38 @@ function Links({ title, direction, graph, node, related, onSelect }: Props & { t
         })}
       </ul>
       {indirect > 0 && <p className="note">Plus {indirect} indirectly, highlighted in the graph.</p>}
+    </section>
+  );
+}
+
+function AccessList({ title, list, graph, onSelect }: Pick<Props, 'graph' | 'onSelect'> & { title: string; list: Access[] }) {
+  if (list.length === 0) return null;
+  return (
+    <section>
+      <h3 className="access">{title}</h3>
+      <ul className="links">
+        {list.map(({ other, role, via, evidence, route }) => {
+          const node = graph.nodes.get(other)!;
+          return (
+            <li key={route.join(' ')}>
+              <button type="button" className="link" onClick={() => onSelect(other)}>
+                <img src={nodeIcon(node)} alt="" width={18} height={18} />
+                {node.name}
+                <small>
+                  {role}
+                  {via && ` through ${via.name}`}
+                </small>
+              </button>
+              <details>
+                <summary>Why</summary>
+                {evidence.map((item) => (
+                  <code key={item}>{item}</code>
+                ))}
+              </details>
+            </li>
+          );
+        })}
+      </ul>
     </section>
   );
 }

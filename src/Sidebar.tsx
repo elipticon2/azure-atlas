@@ -1,16 +1,23 @@
 import { useMemo, useState } from 'react';
-import { CATEGORY_LABELS, RESOURCE_TYPES, type Category } from '../shared/resourceTypes';
+import { RESOURCE_TYPES } from '../shared/resourceTypes';
+import { fileResources, regionLabel, regionOf } from './folders';
+import { FolderTree } from './FolderTree';
 import type { Graph } from './graph';
+import { nodeIcon } from './icons';
 
 const MAX_RESULTS = 50;
 
 interface Props {
   graph: Graph;
-  hiddenTypes: ReadonlySet<string>;
-  onHiddenTypes: (types: ReadonlySet<string>) => void;
+  /** Paths of the folders left out of the graph. */
+  hidden: ReadonlySet<string>;
+  onHidden: (hidden: ReadonlySet<string>) => void;
   inferredCount: number;
   showInferred: boolean;
   onShowInferred: (show: boolean) => void;
+  accessCount: number;
+  showAccess: boolean;
+  onShowAccess: (show: boolean) => void;
   selected: string | null;
   onSelect: (key: string) => void;
   skipped: { type: string; total: number }[];
@@ -19,11 +26,14 @@ interface Props {
 
 export function Sidebar({
   graph,
-  hiddenTypes,
-  onHiddenTypes,
+  hidden,
+  onHidden,
   inferredCount,
   showInferred,
   onShowInferred,
+  accessCount,
+  showAccess,
+  onShowAccess,
   selected,
   onSelect,
   skipped,
@@ -31,11 +41,7 @@ export function Sidebar({
 }: Props) {
   const [query, setQuery] = useState('');
 
-  const counts = useMemo(() => {
-    const result = new Map<string, number>();
-    for (const { type } of graph.nodes.values()) result.set(type, (result.get(type) ?? 0) + 1);
-    return result;
-  }, [graph]);
+  const { folders, unitOf } = fileResources(graph);
 
   const matches = useMemo(() => {
     const text = query.trim().toLowerCase();
@@ -44,12 +50,6 @@ export function Sidebar({
       .filter((node) => node.name.toLowerCase().includes(text))
       .sort((a, b) => a.name.localeCompare(b.name));
   }, [graph, query]);
-
-  function toggle(type: string) {
-    const next = new Set(hiddenTypes);
-    if (!next.delete(type)) next.add(type);
-    onHiddenTypes(next);
-  }
 
   const skippedTotal = skipped.reduce((sum, { total }) => sum + total, 0);
 
@@ -62,8 +62,11 @@ export function Sidebar({
           {matches.slice(0, MAX_RESULTS).map((node) => (
             <li key={node.key}>
               <button type="button" className="link" aria-current={node.key === selected} onClick={() => onSelect(node.key)}>
+                <img src={nodeIcon(node)} alt="" width={18} height={18} />
                 {node.name}
-                <small>{RESOURCE_TYPES[node.type]?.label ?? node.type}</small>
+                <small>
+                  {RESOURCE_TYPES[node.type]?.label ?? node.type}, {regionLabel(regionOf(node))}
+                </small>
               </button>
             </li>
           ))}
@@ -79,25 +82,24 @@ export function Sidebar({
           Show inferred links
           <span className="total">{inferredCount}</span>
         </label>
+        <label className="check">
+          <input type="checkbox" checked={showAccess} onChange={(event) => onShowAccess(event.target.checked)} />
+          Show access links
+          <span className="total">{accessCount}</span>
+        </label>
       </fieldset>
 
-      {(Object.keys(CATEGORY_LABELS) as Category[]).map((category) => {
-        const types = Object.entries(RESOURCE_TYPES).filter(([type, info]) => info.category === category && counts.has(type));
-        if (types.length === 0) return null;
-        return (
-          <fieldset key={category}>
-            <legend>{CATEGORY_LABELS[category]}</legend>
-            {types.map(([type, info]) => (
-              <label key={type} className="check">
-                <input type="checkbox" checked={!hiddenTypes.has(type)} onChange={() => toggle(type)} />
-                <span className={`code ${category}`}>{info.code}</span>
-                {info.label}
-                <span className="total">{counts.get(type)}</span>
-              </label>
-            ))}
-          </fieldset>
-        );
-      })}
+      <section>
+        <h2>Resources</h2>
+        <FolderTree
+          folders={folders}
+          hidden={hidden}
+          onHidden={onHidden}
+          selected={selected}
+          selectedPath={(selected && unitOf.get(selected)) || null}
+          onSelect={onSelect}
+        />
+      </section>
 
       {skipped.length > 0 && (
         <details>

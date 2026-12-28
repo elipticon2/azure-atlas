@@ -23,15 +23,34 @@ Worker to `management.azure.com`, and never stored or logged.
 
 - `worker/` is a stateless Hono API. It builds the Azure Resource Graph queries and forwards them.
 - `src/graph.ts` turns resources into a graph. `RULES` decides what each link means and which way it points.
-- `shared/resourceTypes.ts` lists the supported types. Adding one there makes Atlas load it.
+- `src/folders.ts` files resources by subscription, region, and network or non-network. Inside Network resources it
+  nests virtual network > subnet > virtual machine > disks and network interfaces. Everything else is filed by type.
+- `shared/resourceTypes.ts` lists the supported types, their folder and their order. Adding one there makes
+  Atlas load it. Give it an icon in `src/icons.ts`.
 
 An arrow points from a resource to what it depends on. Solid links are stated by Azure. Dashed links are
 inferred, and can be switched off:
 
 - **App settings and connection strings** that name a storage account, SQL server, key vault or web app.
   They can hold secrets, so the Worker returns only setting names and targets (`shared/settings.ts`).
-- **Role assignments** held by a managed identity on a drawn resource. Roles on a whole resource group or
-  subscription are listed in the details panel instead.
+
+Access is a relationship of its own, drawn as dotted green lines and never counted as a dependency. It comes from
+**role assignments** held by a managed identity: the identity has access to the resource, and so does everything that
+uses the identity. Roles on a whole resource group or subscription are listed in the details panel instead.
+
+Firewall allow-lists (network ACLs, SQL and Cosmos DB network rules, App Service access restrictions) are
+ignored: they say who may connect, not who does. See `ALLOW_LIST` in `src/graph.ts`.
+
+The graph draws one card per region. Click a heading to open or close it. On a network, subnet or machine, the arrow
+opens and closes, and the name selects. A line is left out when one resource is drawn inside the other.
+A closed folder carries the links of everything inside. `src/view.ts` works out what is drawn and where. Resources with no region, such as Traffic Manager, are under Global.
+Resources Azure did not return, such as a peered network in another subscription, are under Region unknown.
+
+## Icons
+
+`src/icons/` holds unmodified icons from Microsoft's [Azure architecture icons](https://learn.microsoft.com/azure/architecture/icons/),
+version 25. Microsoft permits their use in architectural diagrams, training materials and documentation, and
+reserves all other rights. Do not crop, flip, rotate, distort or recolour them.
 
 ## Not included yet
 

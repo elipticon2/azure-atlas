@@ -1,6 +1,10 @@
 import { RESOURCE_TYPES } from '../shared/resourceTypes';
 import type { AppSettingsResult } from '../shared/settings';
 
+const SITE = 'microsoft.web/sites';
+const SUBNET = 'microsoft.network/virtualnetworks/subnets';
+const IDENTITY = 'microsoft.managedidentity/userassignedidentities';
+
 export interface AzureResource {
   id: string;
   name: string;
@@ -37,19 +41,21 @@ export interface RoleAssignment {
   scope: string;
 }
 
-/** Evidence of links that Azure does not state outright. */
+/** Links that are not in the resources' own properties. */
 export interface Hints {
   roles: RoleAssignment[];
   settings: Pick<AppSettingsResult, 'id' | 'links'>[];
 }
 
-/** `source` depends on `target`. */
+/** `source` depends on `target`, or has access to it. */
 export interface GraphEdge {
   id: string;
+  kind: 'dependency' | 'access';
   source: string;
   target: string;
+  /** For access, the name of the role. */
   relation: string;
-  /** True when no resource property states the link and it was worked out from settings or roles. */
+  /** True when Azure does not state the link and it was worked out from app settings. */
   inferred: boolean;
   /** The properties that prove the link, for example "NIC nic-1: properties.ipConfigurations.subnet.id". */
   evidence: string[];
@@ -105,14 +111,27 @@ const RULES: Rule[] = [
   { on: '*', path: /^identity\.userAssignedIdentities/, relation: 'uses' },
   { on: '*', path: /privateEndpointConnections\./, relation: 'connects privately to', reverse: true },
 
+  { on: 'containerservice/managedclusters', path: /subnetId$/i, relation: 'sits in' },
+  { on: 'containerservice/managedclusters', path: /^properties\./, relation: 'uses' },
+
   { on: 'compute/virtualmachines', path: /networkInterfaces\./, relation: 'uses' },
   { on: 'compute/virtualmachines', path: /managedDisk\./, relation: 'uses' },
+  { on: 'compute/virtualmachines', path: /virtualMachineScaleSet\./, relation: 'is part of' },
+  // A scale set is a load balancer's or gateway's backend, though Azure states it on the scale set.
+  {
+    on: 'compute/virtualmachinescalesets',
+    path: /(loadBalancer\w+|applicationGatewayBackendAddressPools|healthProbe)\./,
+    relation: 'sends traffic to',
+    reverse: true,
+  },
+  { on: 'compute/virtualmachinescalesets', path: /subnet\./, relation: 'sits in' },
+  { on: 'compute/virtualmachinescalesets', path: /networkSecurityGroup\./, relation: 'is filtered by' },
   { on: 'compute/disks', path: /^managedBy/, relation: 'uses', reverse: true },
   { on: 'compute/disks', path: /creationData\./, relation: 'was created from' },
 
   { on: 'network/networkinterfaces', path: /virtualMachine\./, relation: 'uses', reverse: true },
   { on: 'network/networkinterfaces', path: /privateEndpoint\./, relation: 'uses', reverse: true },
-  { on: 'network/networkinterfaces', path: /loadBalancer\w+\./, relation: 'sends traffic to', reverse: true },
+  { on: 'network/networkinterfaces', path: /(loadBalancer\w+|applicationGatewayBackendAddressPools)\./, relation: 'sends traffic to', reverse: true },
   { on: 'network/networkinterfaces', path: /subnet\./, relation: 'sits in' },
   { on: 'network/networkinterfaces', path: /networkSecurityGroup\./, relation: 'is filtered by' },
   { on: 'network/networkinterfaces', path: /publicIPAddress\./i, relation: 'uses' },
@@ -125,7 +144,7 @@ const RULES: Rule[] = [
   { on: 'network/virtualnetworks/subnets', path: /networkSecurityGroup\./, relation: 'is filtered by' },
   {
     on: 'network/virtualnetworks/subnets',
-    path: /(ipConfigurations|ipConfigurationProfiles|privateEndpoints|serviceAssociationLinks|resourceNavigationLinks)\./,
+    path: /(ipConfigurations|ipConfigurationProfiles|privateEndpoints|serviceAssociationLinks|resourceNavigationLinks)\./i,
     relation: 'sits in',
     reverse: true,
   },
@@ -134,14 +153,26 @@ const RULES: Rule[] = [
   { on: 'network/loadbalancers', path: /publicIPAddress\./i, relation: 'uses' },
   { on: 'network/loadbalancers', path: /subnet\./, relation: 'sits in' },
 
+  { on: 'network/applicationgateways', path: /backend\w*\./i, relation: 'sends traffic to' },
+  { on: 'network/applicationgateways', path: /publicIPAddress\./i, relation: 'uses' },
+  { on: 'network/applicationgateways', path: /subnet\./, relation: 'sits in' },
+
+  { on: 'network/trafficmanagerprofiles', path: /targetResourceId$/, relation: 'sends traffic to' },
+
   { on: 'network/privateendpoints', path: /LinkServiceConnections\./, relation: 'connects privately to' },
   { on: 'network/privateendpoints', path: /networkInterfaces\./, relation: 'uses' },
   { on: 'network/privateendpoints', path: /subnet\./, relation: 'sits in' },
 
   { on: 'web/sites', path: /serverFarmId/i, relation: 'runs on' },
   { on: 'web/sites', path: /subnetId/i, relation: 'sends outbound traffic through' },
-  { on: '*', path: /virtualNetworkRules\./, relation: 'allows traffic from' },
 ];
+
+/**
+ * Firewall allow-lists: network ACLs on storage, key vaults and others, SQL and Cosmos DB network rules,
+ * and App Service access restrictions. They say who may connect, not who does, so they are never links.
+ */
+const ALLOW_LIST =
+  /(^|\.)(networkAcls|networkRuleSets?|virtualNetworkRules|ipRules|resourceAccessRules|(scm)?ipSecurityRestrictions)(\.|$)/i;
 
 const DEFAULT_RULE: Omit<Rule, 'on' | 'path'> = { relation: 'references' };
 
@@ -225,7 +256,7 @@ export function buildGraph(input: AzureResource[], hints?: Hints): Graph {
     if (source === target) return;
     const id = `${source}>${target}`;
     const existing = edges.get(id);
-    if (!existing) edges.set(id, { id, source, target, relation, inferred, evidence: [evidence] });
+    if (!existing) edges.set(id, { id, kind: 'dependency', source, target, relation, inferred, evidence: [evidence] });
     else {
       if (existing.relation === DEFAULT_RULE.relation) existing.relation = relation;
       if (!existing.evidence.includes(evidence)) existing.evidence.push(evidence);
@@ -235,6 +266,7 @@ export function buildGraph(input: AzureResource[], hints?: Hints): Graph {
   for (const node of [...nodes.values()]) {
     const { identity, managedBy, properties } = node.resource!;
     for (const { id, path } of findIds({ identity, managedBy, properties })) {
+      if (ALLOW_LIST.test(path)) continue;
       const other = resolve(id);
       if (!other) continue;
       // A parent listing its own children adds nothing: the child already depends on the parent.
@@ -249,21 +281,62 @@ export function buildGraph(input: AzureResource[], hints?: Hints): Graph {
   for (const node of [...nodes.values()]) {
     const parent = parseArmId(node.id)[1];
     const parentKey = parent?.id.toLowerCase();
+    // A subnet is often all that is known of a network in another resource group.
+    if (parent && node.type === SUBNET) resolve(parent.id);
     if (parentKey && nodes.has(parentKey)) link(node.key, parentKey, 'is part of', `${node.name}: resource ID`);
   }
+
+  /** Access is not dependency, so it never merges with a dependency between the same two resources. */
+  function grant(source: string, target: string, role: string, evidence: string) {
+    if (source === target) return;
+    const id = `${source}>${target}>${role}`;
+    const existing = edges.get(id);
+    if (existing) existing.evidence.push(evidence);
+    else edges.set(id, { id, kind: 'access', source, target, relation: role, inferred: false, evidence: [evidence] });
+  }
+
+  linkClusterNodes(nodes, link);
+  locateNetworks(nodes, edges.values());
 
   // Explicit links are all in place by now, so an inferred one can only add evidence to them.
   if (hints) {
     addSettingLinks(nodes, hints.settings, link);
-    addRoleLinks(nodes, hints.roles, resolve, link);
+    addRoleLinks(nodes, hints.roles, resolve, grant);
   }
 
   return { nodes, edges: [...edges.values()] };
 }
 
-type Link = (source: string, target: string, relation: string, evidence: string, inferred: boolean) => void;
+type Link = (source: string, target: string, relation: string, evidence: string, inferred?: boolean) => void;
 
-const SITE = 'microsoft.web/sites';
+/** Azure keeps a network in the same region as what sits in it, which locates a network outside the scope. */
+function locateNetworks(nodes: Map<string, GraphNode>, edges: Iterable<GraphEdge>) {
+  for (const { source, target, relation } of edges) {
+    const subnet = nodes.get(target)!;
+    if (relation !== 'sits in' || subnet.type !== SUBNET) continue;
+    const network = nodes.get(parseArmId(subnet.id)[1]?.id.toLowerCase() ?? '');
+    subnet.location ??= network?.location ?? nodes.get(source)!.location;
+    if (network) network.location ??= subnet.location;
+  }
+}
+
+/** AKS keeps its node pools in a resource group of its own and names only the group. */
+function linkClusterNodes(nodes: Map<string, GraphNode>, link: Link) {
+  const groupKey = (id: string, group: string) => `${id.split('/')[2]}/${group}`.toLowerCase();
+  const clusters = new Map<string, GraphNode>();
+  for (const node of nodes.values()) {
+    const group = node.resource?.properties?.nodeResourceGroup;
+    if (node.type === 'microsoft.containerservice/managedclusters' && typeof group === 'string') {
+      clusters.set(groupKey(node.id, group), node);
+    }
+  }
+  for (const node of nodes.values()) {
+    if (node.type !== 'microsoft.compute/virtualmachinescalesets') continue;
+    const cluster = clusters.get(groupKey(node.id, node.resourceGroup));
+    if (cluster) link(cluster.key, node.key, 'runs its nodes on', `${cluster.name}: properties.nodeResourceGroup`);
+  }
+}
+
 
 function addSettingLinks(nodes: Map<string, GraphNode>, settings: Hints['settings'], link: Link) {
   // These names are unique across Azure, so type and name are enough to identify a resource.
@@ -295,7 +368,7 @@ function addSettingLinks(nodes: Map<string, GraphNode>, settings: Hints['setting
   }
 }
 
-function addRoleLinks(nodes: Map<string, GraphNode>, roles: RoleAssignment[], resolve: (id: string) => string | null, link: Link) {
+function addRoleLinks(nodes: Map<string, GraphNode>, roles: RoleAssignment[], resolve: (id: string) => string | null, grant: Link) {
   // A role names a principal ID. Work out which resource signs in as that principal.
   const holders = new Map<string, string>();
   for (const { key, type, resource } of [...nodes.values()]) {
@@ -308,7 +381,7 @@ function addRoleLinks(nodes: Map<string, GraphNode>, roles: RoleAssignment[], re
       const holder = typeof details?.principalId === 'string' && resolve(id);
       if (holder) holders.set((details!.principalId as string).toLowerCase(), holder);
     }
-    const own = type === 'microsoft.managedidentity/userassignedidentities' && resource?.properties?.principalId;
+    const own = type === IDENTITY && resource?.properties?.principalId;
     if (typeof own === 'string') holders.set(own.toLowerCase(), key);
   }
 
@@ -316,15 +389,16 @@ function addRoleLinks(nodes: Map<string, GraphNode>, roles: RoleAssignment[], re
     const holder = nodes.get(holders.get(principalId.toLowerCase()) ?? '');
     if (!holder) continue;
     const target = resolve(scope);
-    if (target) link(holder.key, target, `has role ${role} on`, `${holder.name}: role ${role} at ${scope}`, true);
+    if (target) grant(holder.key, target, role, `${holder.name}: role ${role} at ${scope}`);
     else holder.otherRoles.push({ role, scope });
   }
 }
 
-/** Everything reachable from a node. `dependencies` follows edges forward, `dependents` follows them back. */
+/** Everything reachable from a node through dependencies. Access does not count. `dependencies` follows edges forward, `dependents` follows them back. */
 export function reach(graph: Graph, start: string, direction: 'dependencies' | 'dependents'): Set<string> {
   const next = new Map<string, string[]>();
-  for (const { source, target } of graph.edges) {
+  for (const { kind, source, target } of graph.edges) {
+    if (kind === 'access') continue;
     const [from, to] = direction === 'dependencies' ? [source, target] : [target, source];
     const list = next.get(from);
     if (list) list.push(to);
@@ -342,4 +416,62 @@ export function reach(graph: Graph, start: string, direction: 'dependencies' | '
   }
   seen.delete(start);
   return seen;
+}
+
+/** One role that lets a resource in, held by the resource itself or by a managed identity it uses. */
+export interface Access {
+  /** The resource at the other end. */
+  other: string;
+  role: string;
+  via: GraphNode | null;
+  evidence: string[];
+  /** Links that make up the route, for highlighting. */
+  route: string[];
+}
+
+export interface Related {
+  dependencies: Set<string>;
+  dependents: Set<string>;
+  hasAccessTo: Access[];
+  accessibleBy: Access[];
+  /** Roles on something the graph does not draw, like a resource group. */
+  widerAccess: { role: string; scope: string; via: GraphNode | null }[];
+}
+
+/** How a resource relates to all others. */
+export function relate(graph: Graph, key: string): Related {
+  const isIdentity = (id: string) => graph.nodes.get(id)?.type === IDENTITY;
+  const grants = graph.edges.filter(({ kind }) => kind === 'access');
+  const uses = graph.edges.filter(({ kind, target }) => kind === 'dependency' && isIdentity(target));
+  const access = (other: string, edge: GraphEdge, use?: GraphEdge): Access => ({
+    other,
+    role: edge.relation,
+    via: use ? graph.nodes.get(use.target)! : null,
+    evidence: [...(use?.evidence ?? []), ...edge.evidence],
+    route: use ? [use.id, edge.id] : [edge.id],
+  });
+
+  return {
+    dependencies: reach(graph, key, 'dependencies'),
+    dependents: reach(graph, key, 'dependents'),
+    hasAccessTo: [
+      ...grants.filter(({ source }) => source === key).map((edge) => access(edge.target, edge)),
+      ...uses
+        .filter(({ source }) => source === key)
+        .flatMap((use) => grants.filter(({ source, target }) => source === use.target && target !== key).map((edge) => access(edge.target, edge, use))),
+    ],
+    accessibleBy: grants
+      .filter(({ target }) => target === key)
+      .flatMap((edge) => [
+        access(edge.source, edge),
+        ...uses.filter(({ source, target }) => target === edge.source && source !== key).map((use) => access(use.source, edge, use)),
+      ]),
+    widerAccess: [
+      ...(graph.nodes.get(key)?.otherRoles ?? []).map((held) => ({ ...held, via: null })),
+      ...uses
+        .filter(({ source }) => source === key)
+        .map(({ target }) => graph.nodes.get(target)!)
+        .flatMap((via) => via.otherRoles.map((held) => ({ ...held, via }))),
+    ],
+  };
 }

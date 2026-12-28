@@ -22,6 +22,21 @@ const VNET = 'Microsoft.Network/virtualNetworks/vnet-shop';
 const LB = 'Microsoft.Network/loadBalancers/lb-orders';
 const IDENTITY = 'Microsoft.ManagedIdentity/userAssignedIdentities/id-shop';
 
+const NORTH = { location: 'northeurope' };
+const VNET_NORTH = 'Microsoft.Network/virtualNetworks/vnet-shop-north';
+const GATEWAY = 'Microsoft.Network/applicationGateways/agw-shop';
+const NODE_GROUP = 'MC_rg-shop_aks-search_northeurope';
+
+const scaleSet = (subnet: string, backends = {}) => ({
+  virtualMachineProfile: {
+    networkProfile: {
+      networkInterfaceConfigurations: [
+        { properties: { ipConfigurations: [{ properties: { subnet: ref(`${VNET_NORTH}/subnets/${subnet}`), ...backends } }] } },
+      ],
+    },
+  },
+});
+
 const vm = (n: number) => [
   res(
     `Microsoft.Compute/virtualMachines/vm-orders-${n}`,
@@ -102,12 +117,59 @@ export const SAMPLE_RESOURCES: AzureResource[] = [
   res('Microsoft.Sql/servers/sql-shop', { version: '12.0' }),
   res('Microsoft.Sql/servers/sql-shop/databases/catalog', { status: 'Online' }),
   res('Microsoft.Sql/servers/sql-shop/databases/orders', { status: 'Online' }),
-  res('Microsoft.Storage/storageAccounts/stshopmedia', { accessTier: 'Hot' }),
+  // Allows a subnet through its firewall. That is not a dependency, so no link to snet-web appears.
+  res('Microsoft.Storage/storageAccounts/stshopmedia', {
+    accessTier: 'Hot',
+    networkAcls: { defaultAction: 'Deny', virtualNetworkRules: [{ id: rid(`${VNET}/subnets/snet-web`), action: 'Allow' }] },
+  }),
   res('Microsoft.Storage/storageAccounts/stshoparchive', { accessTier: 'Cool' }),
   res('Microsoft.KeyVault/vaults/kv-shop', { enableRbacAuthorization: true }),
   ...endpoint('sql', 'Microsoft.Sql/servers/sql-shop'),
   ...endpoint('vault', 'Microsoft.KeyVault/vaults/kv-shop'),
   ...endpoint('media', 'Microsoft.Storage/storageAccounts/stshopmedia'),
+
+  res(
+    'Microsoft.Network/trafficManagerProfiles/tm-shop',
+    {
+      trafficRoutingMethod: 'Performance',
+      endpoints: ['Microsoft.Web/sites/app-storefront', 'Microsoft.Network/publicIPAddresses/pip-gateway'].map((target) => ({
+        properties: { targetResourceId: rid(target) },
+      })),
+    },
+    { location: 'global' },
+  ),
+  res(
+    VNET_NORTH,
+    {
+      addressSpace: { addressPrefixes: ['10.30.0.0/16'] },
+      subnets: ['snet-gateway', 'snet-catalog', 'snet-aks'].map((name) => ({ ...ref(`${VNET_NORTH}/subnets/${name}`), name, properties: {} })),
+    },
+    NORTH,
+  ),
+  res('Microsoft.Network/publicIPAddresses/pip-gateway', { ipConfiguration: ref(`${GATEWAY}/frontendIPConfigurations/public`) }, NORTH),
+  res(
+    GATEWAY,
+    {
+      gatewayIPConfigurations: [{ properties: { subnet: ref(`${VNET_NORTH}/subnets/snet-gateway`) } }],
+      frontendIPConfigurations: [{ properties: { publicIPAddress: ref('Microsoft.Network/publicIPAddresses/pip-gateway') } }],
+    },
+    NORTH,
+  ),
+  res(
+    'Microsoft.Compute/virtualMachineScaleSets/vmss-catalog',
+    scaleSet('snet-catalog', { applicationGatewayBackendAddressPools: [ref(`${GATEWAY}/backendAddressPools/catalog`)] }),
+    NORTH,
+  ),
+  res(
+    'Microsoft.ContainerService/managedClusters/aks-search',
+    { nodeResourceGroup: NODE_GROUP, agentPoolProfiles: [{ name: 'nodes', vnetSubnetID: rid(`${VNET_NORTH}/subnets/snet-aks`) }] },
+    NORTH,
+  ),
+  res('Microsoft.Compute/virtualMachineScaleSets/aks-nodes-vmss', scaleSet('snet-aks'), {
+    ...NORTH,
+    id: rid('Microsoft.Compute/virtualMachineScaleSets/aks-nodes-vmss', NODE_GROUP),
+    resourceGroup: NODE_GROUP,
+  }),
 ];
 
 const storage = 'microsoft.storage/storageaccounts';

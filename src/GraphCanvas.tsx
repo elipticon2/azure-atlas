@@ -1,176 +1,301 @@
-import { CornersOutIcon, GraphIcon } from '@phosphor-icons/react';
-import cytoscape, { type Core, type ElementDefinition, type StylesheetJson } from 'cytoscape';
-import fcose from 'cytoscape-fcose';
-import { useEffect, useRef } from 'react';
-import { RESOURCE_TYPES, type Category } from '../shared/resourceTypes';
-import type { Related } from './Details';
-import type { Graph } from './graph';
-
-cytoscape.use(fcose);
+import { ArrowsInSimpleIcon, ArrowsOutSimpleIcon, CornersOutIcon } from '@phosphor-icons/react';
+import cytoscape, { type Core, type ElementDefinition, type EventObject, type StylesheetJson } from 'cytoscape';
+import { useEffect, useMemo, useRef, useState } from 'react';
+import { allFolders, fileResources, pathsTo } from './folders';
+import type { Graph, Related } from './graph';
+import { nodeIcon, typeIcon } from './icons';
+import { buildView, cardTitle, FONT, headingHeight, ICON, PAD, titleStart, type Card, type View, type ViewLink } from './view';
 
 interface Props {
   graph: Graph;
-  hiddenTypes: ReadonlySet<string>;
+  /** Paths of the folders left out of the graph. */
+  hidden: ReadonlySet<string>;
   selected: string | null;
   related: Related | null;
   onSelect: (key: string | null) => void;
-  /** Shows the graph as an illustration: no panning, zooming, buttons or legend. */
+  /** Shows the graph as an illustration: no panning, zooming, folding, buttons or legend. */
   preview?: boolean;
 }
 
-const CATEGORIES: Category[] = ['network', 'compute', 'web', 'data', 'security'];
+/** Above this many resources, subnets and type folders start closed. */
+const MAX_OPEN_RESOURCES = 60;
+const TINTS = 5;
+/** Phones start with more folders closed, because open ones would be too small to read. */
+const narrow = window.matchMedia('(max-width: 860px)');
 const darkMode = window.matchMedia('(prefers-color-scheme: dark)');
 export const reducedMotion = window.matchMedia('(prefers-reduced-motion: reduce)');
 
 const MONO = '"Geist Mono Variable", ui-monospace, monospace';
 
-/** Reads colours from the page's CSS variables so the canvas follows the theme. */
+/** Reads colours from the page's CSS variables so there is one place to change them. */
 function stylesheet(): StylesheetJson {
   const css = getComputedStyle(document.documentElement);
   const color = (name: string) => css.getPropertyValue(`--${name}`).trim();
   return [
+    { selector: '*', style: { 'z-index-compare': 'manual' } },
     {
-      selector: 'node',
+      selector: '.card',
       style: {
         shape: 'rectangle',
-        width: 48,
-        height: 28,
-        'background-color': color('panel'),
-        'border-width': 1.5,
-        label: 'data(name)',
-        color: color('text'),
-        'font-family': MONO,
-        'font-size': 10.5,
-        'text-valign': 'bottom',
-        'text-margin-y': 6,
-        'text-background-color': color('canvas'),
-        'text-background-opacity': 0.9,
-        'text-background-padding': '2px',
-        'min-zoomed-font-size': 6,
-        'background-width': '100%',
-        'background-height': '100%',
-        ...transition('opacity, background-color, border-color'),
+        width: 'data(w)',
+        height: 'data(h)',
+        'border-width': 1,
+        'border-color': color('card-line'),
+        'background-color': color('card-inner'),
+        'z-index': 0,
       },
     },
-    // The type code is drawn as an image so that the name can use the label.
-    ...CATEGORIES.map((category) => ({
-      selector: `node[category = "${category}"]`,
+    { selector: '.region', style: { 'background-color': color('card-plain') } },
+    ...Array.from({ length: TINTS }, (_, i) => ({ selector: `.region[tint = ${i}]`, style: { 'background-color': color(`card-${i + 1}`) } })),
+    { selector: '.group', style: { 'background-opacity': 0.5 } },
+    // Subnets are tinted to stand out from the white network around them and the white machines inside.
+    { selector: '.card.subnet', style: { 'background-color': color('card-plain') } },
+    { selector: '.closed', style: { 'border-color': color('card-muted'), 'z-index': 4 } },
+    {
+      // A small node at the card's top left, so that the title can start there and run to the right.
+      selector: '.title',
       style: {
-        'border-color': color(category),
-        'background-image': (node: cytoscape.NodeSingular) => badge(node.data('code'), color(category)),
+        shape: 'rectangle',
+        width: 1,
+        height: 20,
+        'background-opacity': 0,
+        label: 'data(label)',
+        color: color('card-text'),
+        'font-family': MONO,
+        'font-size': 'data(font)',
+        'font-weight': 600,
+        'text-halign': 'right',
+        'text-valign': 'center',
+        'text-events': 'yes',
+        'min-zoomed-font-size': 6,
+        'z-index': 5,
       },
-    })),
-    { selector: 'node[!inScope]', style: { 'border-style': 'dashed', 'background-opacity': 0.4 } },
+    },
+    {
+      selector: '.arrow',
+      style: { width: 'data(font)', 'text-halign': 'center', color: color('card-muted') },
+    },
+    { selector: '.title.type, .title.resource-title', style: { 'text-background-color': color('card-inner'), 'text-background-opacity': 0.85 } },
+    { selector: '.title.subnet', style: { 'text-background-color': color('card-plain') } },
+    {
+      selector: '.title[icon]',
+      style: { width: 20, 'text-margin-x': 6, 'background-image': 'data(icon)', 'background-width': '20px', 'background-height': '20px' },
+    },
+    {
+      selector: '.resource',
+      style: {
+        shape: 'rectangle',
+        width: ICON + 8,
+        height: ICON + 8,
+        'background-opacity': 0,
+        'background-width': `${ICON}px`,
+        'background-height': `${ICON}px`,
+        label: 'data(name)',
+        color: color('card-text'),
+        'font-family': MONO,
+        'font-size': FONT.name,
+        'font-weight': 500,
+        'text-valign': 'bottom',
+        'text-margin-y': 2,
+        'text-wrap': 'ellipsis',
+        'text-max-width': 'data(labelWidth)',
+        'text-background-color': color('card-inner'),
+        'text-background-opacity': 0.85,
+        'text-background-padding': '1px',
+        'min-zoomed-font-size': 5,
+        'z-index': 4,
+      },
+    },
+    { selector: '.resource[icon]', style: { 'background-image': 'data(icon)' } },
+    { selector: '.resource[!inScope]', style: { 'border-width': 1.5, 'border-style': 'dashed', 'border-color': color('card-muted') } },
     {
       selector: 'edge',
       style: {
         width: 1.25,
-        'line-color': color('edge'),
-        'target-arrow-color': color('edge'),
+        'line-opacity': 0.75,
+        'line-color': color('graph-edge'),
+        'target-arrow-color': color('graph-edge'),
         'target-arrow-shape': 'triangle',
         'arrow-scale': 0.85,
         'curve-style': 'bezier',
         // Stops arrowheads from hiding behind the names.
         'source-endpoint': 'outside-to-node-or-label',
         'target-endpoint': 'outside-to-node-or-label',
-        ...transition('opacity, line-color, target-arrow-color'),
+        'z-index': 3,
       },
     },
     { selector: 'edge[?inferred]', style: { 'line-style': 'dashed', 'line-dash-pattern': [5, 4] } },
-    { selector: '.faded', style: { opacity: 0.22 } },
     {
-      selector: 'node.selected',
+      selector: 'edge[?access]',
+      style: { 'line-style': 'dotted', width: 2, 'line-color': color('graph-access'), 'target-arrow-color': color('graph-access') },
+    },
+    { selector: '.faded', style: { opacity: 0.28 } },
+    // Not `opacity`: Cytoscape would cut the arrowheads out of the cards behind them.
+    { selector: 'edge.faded', style: { opacity: 1, 'line-opacity': 0.12, 'target-arrow-shape': 'none' } },
+    {
+      selector: '.card.selected',
+      style: { 'border-width': 3, 'border-color': color('graph-dependent') },
+    },
+    {
+      selector: '.resource.selected',
       style: {
-        'background-color': color('accent'),
+        'background-color': color('card-selected'),
         'background-opacity': 1,
-        'border-color': color('accent'),
+        'border-width': 3,
         'border-style': 'solid',
-        'background-image': (node: cytoscape.NodeSingular) => badge(node.data('code'), color('on-accent')),
+        'border-color': color('graph-dependent'),
+        'font-weight': 700,
       },
     },
-    {
-      selector: 'edge.dependency',
-      style: { width: 2, 'line-color': color('dependency'), 'target-arrow-color': color('dependency') },
-    },
-    {
-      selector: 'edge.dependent',
-      style: { width: 2, 'line-color': color('dependent'), 'target-arrow-color': color('dependent') },
-    },
+    ...(['dependency', 'dependent', 'access'] as const).map((name) => ({
+      selector: `edge.${name}`,
+      style: { width: 2.25, 'line-opacity': 1, 'line-color': color(`graph-${name}`), 'target-arrow-color': color(`graph-${name}`) },
+    })),
   ] as StylesheetJson;
 }
 
-function transition(properties: string) {
-  return { 'transition-property': properties, 'transition-duration': reducedMotion.matches ? 0 : 220 };
-}
+const titleId = (path: string) => `title:${path}`;
+const arrowId = (path: string) => `arrow:${path}`;
 
-const badges = new Map<string, string>();
-
-function badge(code: string, fill: string): string {
-  const id = `${code} ${fill}`;
-  let url = badges.get(id);
-  if (!url) {
-    const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="96" height="56"><text x="48" y="36" text-anchor="middle" font-family="ui-monospace, Menlo, Consolas, monospace" font-size="22" font-weight="600" fill="${fill}">${code}</text></svg>`;
-    url = `data:image/svg+xml;utf8,${encodeURIComponent(svg)}`;
-    badges.set(id, url);
-  }
-  return url;
-}
-
-function toElements(graph: Graph): ElementDefinition[] {
+function toElements(view: View, regionFont: number): ElementDefinition[] {
   return [
-    ...[...graph.nodes.values()].map((node) => ({
-      data: {
-        id: node.key,
-        name: node.name,
-        type: node.type,
-        category: RESOURCE_TYPES[node.type]?.category,
-        code: RESOURCE_TYPES[node.type]?.code ?? '?',
-        inScope: node.inScope,
-      },
+    ...view.cards.flatMap((card): ElementDefinition[] => {
+      const { path, kind, type, node, open, count, tint, x, y, w, h } = card;
+      const icon = node ? nodeIcon(node) : type && typeIcon(type);
+      const font = kind === 'region' ? regionFont : FONT[kind];
+      const middle = y + (open ? headingHeight(kind, regionFont) : h) / 2;
+      const state = open ? 'open' : 'closed';
+      const subnet = node?.type.endsWith('/subnets') ? 'subnet' : '';
+      const elements: ElementDefinition[] = [
+        {
+          data: { id: path, card, w, h, ...(tint !== null && { tint: tint % TINTS }) },
+          position: { x: x + w / 2, y: y + h / 2 },
+          classes: `card ${kind === 'resource' ? '' : kind} ${state} ${subnet}`,
+        },
+        {
+          data: { id: titleId(path), card, label: cardTitle(card), font, ...(icon && { icon }) },
+          position: { x: x + titleStart(kind, font) - (icon ? 16 : 0), y: middle },
+          classes: `title ${kind === 'resource' ? 'resource-title' : kind} ${state} ${subnet}`,
+        },
+      ];
+      if (count > 0) {
+        elements.push({
+          data: { id: arrowId(path), card, label: open ? '▾' : '▸', font },
+          position: { x: x + PAD + font / 2, y: middle },
+          classes: 'title arrow',
+        });
+      }
+      return elements;
+    }),
+    ...view.placed.map(({ node, x, y, labelWidth }) => ({
+      data: { id: node.key, name: node.name, icon: nodeIcon(node), inScope: node.inScope, labelWidth },
+      position: { x, y },
+      classes: 'resource',
     })),
-    ...graph.edges.map(({ id, source, target, inferred }) => ({ data: { id, source, target, inferred } })),
+    ...view.links.map((link) => ({ data: { ...link } })),
   ];
 }
 
-function arrange(cy: Core, animate = true) {
-  cy.elements(':visible')
-    .layout({
-      name: 'fcose',
-      animate: animate && !reducedMotion.matches && cy.nodes().length < 300,
-      animationDuration: 400,
-      nodeDimensionsIncludeLabels: true,
-      nodeSeparation: 90,
-      idealEdgeLength: 90,
-      nodeRepulsion: 9000,
-      padding: 40,
-    } as cytoscape.LayoutOptions)
-    .run();
+/** What a tap does: select a resource, or open or close a folder. On an open card only the heading counts. */
+function tapTarget(event: EventObject, regionFont: number): { select: string } | { fold: string } | null {
+  const target = event.target;
+  if (target === event.cy) return null;
+  if (target.hasClass('resource')) return { select: target.id() };
+  const card = target.data('card') as Card | undefined;
+  if (!card) return null;
+  const onHeading = target.hasClass('title') || event.position.y < card.y + headingHeight(card.kind, regionFont);
+  if (card.open && !onHeading) return null;
+  // The arrow opens and closes a network, subnet or machine. The rest of its heading selects it.
+  const onArrow = card.count > 0 && event.position.x < card.x + PAD + FONT.resource * 1.4;
+  return card.node && !onArrow ? { select: card.node.key } : { fold: card.path };
 }
 
-export function GraphCanvas({ graph, hiddenTypes, selected, related, onSelect, preview = false }: Props) {
+/** Fits everything into the part of the canvas that the buttons and legend leave free. */
+function fit(cy: Core, preview: boolean) {
+  const box = cy.elements().boundingBox();
+  if (!box.w || !box.h) return;
+  const [side, top, bottom] = preview ? [28, 28, 28] : [16, 60, narrow.matches ? 76 : 56];
+  const [width, height] = [cy.width() - side * 2, cy.height() - top - bottom];
+  const zoom = Math.min(width / box.w, height / box.h, 1.5);
+  cy.viewport({
+    zoom,
+    pan: { x: side + (width - box.w * zoom) / 2 - box.x1 * zoom, y: top + (height - box.h * zoom) / 2 - box.y1 * zoom },
+  });
+}
+
+/** Virtual networks start open even in a big graph, to show their subnets. */
+const openAtFirst = (parts: string[], levels: number) =>
+  parts.length <= levels || (levels === 3 && parts.length === 4 && parts[3]!.startsWith('/'));
+
+function allInView(cy: Core): boolean {
+  const { x1, y1, x2, y2 } = cy.extent();
+  const box = cy.elements().boundingBox();
+  return box.x1 >= x1 && box.y1 >= y1 && box.x2 <= x2 && box.y2 <= y2;
+}
+
+export function GraphCanvas({ graph, hidden, selected, related, onSelect, preview = false }: Props) {
   const container = useRef<HTMLDivElement>(null);
   const instance = useRef<Core | null>(null);
-  const select = useRef(onSelect);
+  const { folders, unitOf } = fileResources(graph);
+  const paths = useMemo(() => allFolders(folders).map(({ path }) => path), [folders]);
+
+  /** Folders opened or closed by hand, by path. */
+  const [folded, setFolded] = useState<ReadonlyMap<string, boolean>>(new Map());
+  // Levels are subscription, region, group, then type or virtual network, then subnet and machine.
+  const [phone] = useState(!preview && narrow.matches);
+  const openLevels = phone ? 2 : graph.nodes.size <= MAX_OPEN_RESOURCES ? Infinity : 3;
+  const isOpen = (path: string) => folded.get(path) ?? openAtFirst(path.split('|'), openLevels);
+
+  // Selecting a resource, for example from the sidebar, opens the folders around it.
+  const [lastSelected, setLastSelected] = useState(selected);
+  if (selected !== lastSelected) {
+    setLastSelected(selected);
+    const unit = selected ? unitOf.get(selected) : undefined;
+    if (unit) {
+      const around = pathsTo(unit).filter((path) => !path.endsWith(`|${selected}`) && !isOpen(path));
+      if (around.length > 0) setFolded(new Map([...folded, ...around.map((path) => [path, true] as const)]));
+    }
+  }
+
+  const [shown, setShown] = useState<View | null>(null);
+  const regionFont = useRef(FONT.region);
+  /** The heading just clicked, which should stay under the pointer. */
+  const anchor = useRef<string | null>(null);
+  const actions = useRef({ onSelect, fold: (_path: string) => {} });
   useEffect(() => {
-    select.current = onSelect;
+    actions.current = {
+      onSelect,
+      fold(path) {
+        anchor.current = path;
+        setFolded(new Map(folded).set(path, !isOpen(path)));
+      },
+    };
   });
 
   useEffect(() => {
+    const element = container.current!;
     const cy = cytoscape({
-      container: container.current,
-      elements: toElements(graph),
+      container: element,
       style: stylesheet(),
       layout: { name: 'preset' },
-      minZoom: 0.05,
+      minZoom: 0.03,
       maxZoom: 3,
       autounselectify: true,
+      autoungrabify: true,
       boxSelectionEnabled: false,
       userZoomingEnabled: !preview,
       userPanningEnabled: !preview,
-      autoungrabify: preview,
     });
     instance.current = cy;
-    cy.on('tap', (event) => select.current(event.target === cy ? null : event.target.isNode() ? event.target.id() : null));
+    cy.on('tap', (event) => {
+      const tapped = tapTarget(event, regionFont.current);
+      if (tapped && 'fold' in tapped && !preview) actions.current.fold(tapped.fold);
+      else actions.current.onSelect(tapped && 'select' in tapped ? tapped.select : null);
+    });
+    cy.on('mousemove', (event) => {
+      const target = tapTarget(event, regionFont.current);
+      element.style.cursor = target && ('select' in target || !preview) ? 'pointer' : '';
+    });
     const restyle = () => cy.style(stylesheet());
     darkMode.addEventListener('change', restyle);
     // Canvas text does not update by itself when a web font arrives.
@@ -179,78 +304,118 @@ export function GraphCanvas({ graph, hiddenTypes, selected, related, onSelect, p
     });
     const resize = new ResizeObserver(() => {
       cy.resize();
-      if (preview) cy.fit(undefined, 40);
+      if (preview) fit(cy, preview);
     });
-    resize.observe(container.current!);
+    resize.observe(element);
     return () => {
       darkMode.removeEventListener('change', restyle);
       resize.disconnect();
       cy.destroy();
       instance.current = null;
     };
-  }, [graph, preview]);
+  }, [preview]);
 
   useEffect(() => {
     const cy = instance.current!;
+    // Zoomed in, the clicked heading stays put. With everything in view, everything stays in view.
+    const kept = allInView(cy) ? null : anchor.current;
+    anchor.current = null;
+    const before = kept ? cy.getElementById(titleId(kept)).renderedPosition() : undefined;
+
+    const aspect = cy.width() / Math.max(cy.height(), 1);
+    const build = (font: number) => buildView(graph, folders, { hidden, isOpen, aspect, regionFont: font });
+    let view = build(FONT.region);
+    // A big graph is drawn small, so its region names have to be bigger to stay readable.
+    const zoom = Math.min(cy.width() / view.width, cy.height() / view.height);
+    regionFont.current = Math.max(FONT.region, 14 / zoom);
+    if (regionFont.current > FONT.region) view = build(regionFont.current);
+
     cy.batch(() => {
-      cy.nodes().forEach((node) => {
-        node.style('display', hiddenTypes.has(node.data('type')) ? 'none' : 'element');
-      });
+      cy.elements().remove();
+      cy.add(toElements(view, regionFont.current));
     });
-    arrange(cy, !preview);
-  }, [graph, hiddenTypes, preview]);
+    const after = kept ? cy.getElementById(titleId(kept)).renderedPosition() : undefined;
+    if (before && after) cy.panBy({ x: before.x - after.x, y: before.y - after.y });
+    else fit(cy, preview);
+    setShown(view);
+    // isOpen depends only on what is listed.
+  }, [graph, folders, hidden, folded, openLevels, preview]);
 
   useEffect(() => {
     const cy = instance.current!;
+    if (!shown) return;
     cy.batch(() => {
-      cy.elements().removeClass('faded selected dependency dependent');
+      cy.elements().removeClass('faded selected dependency dependent access');
       if (!selected || !related) return;
       const within = (keys: Set<string>, key: string) => key === selected || keys.has(key);
-      cy.nodes().forEach((node) => {
-        const key = node.id();
-        if (!within(related.dependencies, key) && !within(related.dependents, key)) node.addClass('faded');
+      const access = [...related.hasAccessTo, ...related.accessibleBy];
+      const reached = access.flatMap(({ other, via }) => (via ? [other, via.key] : [other]));
+      const routes = new Set(access.flatMap(({ route }) => route));
+      const lit = new Set([selected, ...related.dependencies, ...related.dependents, ...reached].map((key) => shown.shownAs.get(key)));
+      cy.nodes('.resource, .card').forEach((node) => {
+        const card = node.data('card') as Card | undefined;
+        if (lit.has(node.id()) || (card?.open && !card.node)) return;
+        // An open card keeps its background, because lit resources may be inside.
+        if (!card?.open) node.addClass('faded');
+        cy.getElementById(titleId(node.id())).addClass('faded');
       });
       cy.edges().forEach((edge) => {
-        const [source, target] = [edge.data('source') as string, edge.data('target') as string];
-        if (within(related.dependencies, source) && within(related.dependencies, target)) edge.addClass('dependency');
-        else if (within(related.dependents, source) && within(related.dependents, target)) edge.addClass('dependent');
-        else edge.addClass('faded');
+        const links = edge.data('links') as ViewLink['links'];
+        const onRoute = links.some(({ id }) => routes.has(id));
+        if (edge.data('access')) {
+          edge.addClass(onRoute ? 'access' : 'faded');
+          return;
+        }
+        const any = (keys: Set<string>) => links.some(({ source, target }) => within(keys, source) && within(keys, target));
+        edge.addClass(any(related.dependencies) ? 'dependency' : any(related.dependents) ? 'dependent' : onRoute ? 'access' : 'faded');
       });
-      cy.getElementById(selected).addClass('selected');
+      const own = shown.cards.find(({ node }) => node?.key === selected);
+      cy.getElementById(own?.path ?? selected).addClass('selected');
     });
     if (!selected || preview) return;
+    // The details panel may have just opened and narrowed the canvas.
+    cy.resize();
     // Only move the view when the resource is off screen.
-    const node = cy.getElementById(selected);
+    const own = shown.cards.find(({ node }) => node?.key === selected);
+    const node = cy.getElementById(own ? titleId(own.path) : selected);
+    if (node.empty()) return;
     const { x1, y1, x2, y2 } = cy.extent();
     const { x, y } = node.position();
     if (x < x1 || x > x2 || y < y1 || y > y2) cy.animate({ center: { eles: node }, duration: reducedMotion.matches ? 0 : 250 });
-  }, [graph, selected, related, preview]);
+  }, [shown, selected, related, preview]);
 
-  const canvas = (
-      <div ref={container} className="graph" role="img" aria-label={preview ? 'Sample dependency graph' : 'Resource dependency graph. Use Find a resource to explore it by keyboard.'} />
-  );
+  const label = preview ? 'Sample dependency graph' : 'Resource dependency graph. Use the Resources list to explore it by keyboard.';
+  const canvas = <div ref={container} className="graph" role="img" aria-label={label} />;
   if (preview) return <div className="canvas">{canvas}</div>;
+
+  const expandAll = () => setFolded(new Map(paths.map((path) => [path, true])));
+  /** Leaves regions and groups open. */
+  const collapseAll = () => setFolded(new Map(paths.filter((path) => path.split('|').length > 3).map((path) => [path, false])));
 
   return (
     <div className="canvas">
       {canvas}
       <div className="controls">
-        <button type="button" onClick={() => instance.current?.fit(instance.current.elements(':visible'), 40)}>
-          <CornersOutIcon size={16} /> Fit to screen
+        <button type="button" onClick={expandAll}>
+          <ArrowsOutSimpleIcon size={16} /> Expand all
         </button>
-        <button type="button" onClick={() => instance.current && arrange(instance.current)}>
-          <GraphIcon size={16} /> Rearrange
+        <button type="button" onClick={collapseAll}>
+          <ArrowsInSimpleIcon size={16} /> Collapse all
+        </button>
+        <button type="button" onClick={() => instance.current && fit(instance.current, false)}>
+          <CornersOutIcon size={16} /> Fit to screen
         </button>
       </div>
       <p className="legend">
         {selected ? (
           <>
             <span className="line dependency" /> depends on <span className="line dependent" /> needed by{' '}
-            <span className="line inferred" /> inferred
+            <span className="line access" /> has access to <span className="line inferred" /> inferred
           </>
         ) : (
           <>
-            An arrow points from a resource to what it depends on. <span className="line inferred" /> inferred
+            Arrows point to what a resource depends on. <span className="line access" /> has access to{' '}
+            <span className="line inferred" /> inferred
           </>
         )}
       </p>
